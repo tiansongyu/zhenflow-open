@@ -101,16 +101,22 @@ async fn admin_login(
     drop(store);
     state.save().await;
 
+    let admin_actor = serde_json::json!({
+        "username": user.username,
+        "display_name": user.display_name,
+        "source": "admin_account",
+        "actor_user_id": user.id
+    });
     Ok(Json(serde_json::json!({
         "token": token,
         "access_token": token,
-        "actor": {
-            "username": user.username,
-            "display_name": user.display_name,
-            "source": "admin_account",
-            "actor_user_id": user.id
-        }
+        "admin": admin_actor,
+        "actor": admin_actor
     })))
+}
+
+async fn admin_logout() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 async fn admin_me(
@@ -118,7 +124,14 @@ async fn admin_me(
     headers: HeaderMap,
 ) -> AppResult<Json<serde_json::Value>> {
     let ctx = require_admin(&state, &headers).await?;
+    let admin_actor = serde_json::json!({
+        "username": ctx.user.username,
+        "display_name": ctx.user.display_name,
+        "source": "admin_account",
+        "actor_user_id": ctx.user.id
+    });
     Ok(Json(serde_json::json!({
+        "admin": admin_actor,
         "username": ctx.user.username,
         "display_name": ctx.user.display_name,
         "source": "admin_account",
@@ -540,7 +553,10 @@ async fn admin_empty_list(
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/admin/login", post(admin_login))
+        .route("/admin/auth/login", post(admin_login))
+        .route("/admin/auth/logout", post(admin_logout))
         .route("/admin/me", get(admin_me))
+        .route("/admin/auth/me", get(admin_me))
         .route("/admin/overview", get(admin_overview))
         .route("/admin/users", get(admin_list_users).post(admin_create_user))
         .route(
