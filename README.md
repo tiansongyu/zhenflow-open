@@ -6,6 +6,8 @@
 [![Nintendo Switch](https://img.shields.io/badge/Switch%20%26%20Desktop-C%2B%2B17%20%7C%20Borealis%20%2B%20libmpv-E60012.svg)](./apps/native)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--3.0-yellow.svg)](./LICENSE)
 
+**English** | [简体中文](./README.zh-CN.md)
+
 ## Overview
 
 **ZhenFlow** is an open-source, self-hosted **multi-screen cinema UI and media-center framework**. One lightweight Rust backend (`server/`) and canonical REST contract ([`docs/api-contract.md`](./docs/api-contract.md)) drive a unified OLED cinema design system across **Desktop Web**, **Mobile PWA**, **In-Car Theater Mode**, **Android TV**, and **Nintendo Switch / Desktop Native**.
