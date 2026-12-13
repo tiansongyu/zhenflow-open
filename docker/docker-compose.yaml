@@ -1,0 +1,26 @@
+services:
+  zhenflow:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    container_name: zhenflow-open
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      ZHENFLOW_BIND: "0.0.0.0:8080"
+      ZHENFLOW_PUBLIC_URL: "${ZHENFLOW_PUBLIC_URL:-http://127.0.0.1:8080}"
+      ZHENFLOW_JWT_SECRET: "${ZHENFLOW_JWT_SECRET:-change-me-to-a-long-random-secret}"
+      ZHENFLOW_ADMIN_USER: "${ZHENFLOW_ADMIN_USER:-admin}"
+      ZHENFLOW_ADMIN_PASS: "${ZHENFLOW_ADMIN_PASS:-admin123456}"
+      ZHENFLOW_ALLOW_REGISTRATION: "${ZHENFLOW_ALLOW_REGISTRATION:-true}"
+    volumes:
+      - zhenflow_data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/v1/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  zhenflow_data:

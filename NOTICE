@@ -1,0 +1,22 @@
+ZhenFlow Open-Source Multi-Screen Media Center Framework
+Copyright (c) 2026 ZhenFlow Contributors
+
+Component Licensing
+-------------------
+- `server/` (Rust reference backend), `apps/web/` (Web / Mobile PWA / Car Mode),
+  `apps/tv/` (Android TV client), `docker/`, and `docs/`: Apache-2.0.
+- `apps/native/` (Nintendo Switch & Desktop client): GPL-3.0 (derived from
+  xfangfang/wiliwili and Borealis; see `apps/native/LICENSE`).
+
+Legal & Compliance Notice
+-------------------------
+ZhenFlow is an open-source client UI and media-center software framework.
+This repository DOES NOT host, distribute, scrape, index, or link to any
+copyrighted third-party media streams, private servers, or unauthorized content.
+
+The built-in demo catalog (`DemoMediaProvider`) references only openly licensed
+Creative Commons (CC-BY) sample films (Blender Foundation Open Movies) and
+locally generated SVG artwork for testing UI layouts and playback controls.
+
+Users who deploy ZhenFlow with their own custom `MediaProvider` are solely
+responsible for ensuring they have legal rights to any media they host or stream.

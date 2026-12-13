@@ -1,0 +1,9 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class com.zhenflow.tv.data.model.** { *; }
+-keepclassmembers class kotlinx.serialization.json.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-keep class org.jellyfin.media3.** { *; }

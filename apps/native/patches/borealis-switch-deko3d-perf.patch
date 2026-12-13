@@ -1,0 +1,508 @@
+diff --git a/library/include/borealis/core/thread.hpp b/library/include/borealis/core/thread.hpp
+index c300576..34c38bb 100644
+--- a/library/include/borealis/core/thread.hpp
++++ b/library/include/borealis/core/thread.hpp
+@@ -19,6 +19,7 @@
+ #include <unistd.h>
+ 
+ #include <chrono>
++#include <condition_variable>
+ #include <functional>
+ #include <mutex>
+ #include <thread>
+@@ -112,6 +113,7 @@ class Threading
+     inline static std::vector<std::function<void()>> m_sync_functions;
+ 
+     inline static std::mutex m_async_mutex;
++    inline static std::condition_variable m_async_cv;
+     inline static std::vector<std::function<void()>> m_async_tasks;
+ 
+     inline static std::mutex m_delay_mutex;
+diff --git a/library/include/borealis/extern/nanovg/dk_renderer.hpp b/library/include/borealis/extern/nanovg/dk_renderer.hpp
+index 93e4095..389582e 100644
+--- a/library/include/borealis/extern/nanovg/dk_renderer.hpp
++++ b/library/include/borealis/extern/nanovg/dk_renderer.hpp
+@@ -130,7 +130,7 @@ namespace nvg {
+             Texture(int id);
+             ~Texture();
+ 
+-            void Initialize(CMemPool &image_pool, CMemPool &scratch_pool, dk::Device device, dk::Queue transfer_queue, int type, int w, int h, int image_flags, const u8 *data);
++            bool Initialize(CMemPool &image_pool, CMemPool &scratch_pool, dk::Device device, dk::Queue transfer_queue, int type, int w, int h, int image_flags, const u8 *data);
+             void Update(CMemPool &image_pool, CMemPool &scratch_pool, dk::Device device, dk::Queue transfer_queue, int type, int w, int h, int image_flags, const u8 *data);
+ 
+             int GetId();
+@@ -150,7 +150,7 @@ namespace nvg {
+                 SamplerType_Total     = 0x10,
+             };
+         private:
+-            static constexpr size_t DynamicCmdSize = 0x20000;
++            static constexpr size_t DynamicCmdSize = 0x100000;
+             static constexpr size_t FragmentUniformSize = sizeof(DKNVGfragUniforms) + 4 - sizeof(DKNVGfragUniforms) % 4;
+             static constexpr size_t MaxImages = 0x1000;
+ 
+@@ -166,6 +166,7 @@ namespace nvg {
+             /* State. */
+             dk::UniqueCmdBuf m_dyn_cmd_buf;
+             CCmdMemRing<1> m_dyn_cmd_mem;
++            std::vector<CMemPool::Handle> m_overflow_cmd_mems;
+             std::optional<CMemPool::Handle> m_vertex_buffer;
+             CShader m_vertex_shader;
+             CShader m_fragment_shader;
+@@ -179,6 +180,8 @@ namespace nvg {
+             std::array<int, MaxImages> m_image_descriptor_mappings;
+             int m_last_image_descriptor = 0;
+ 
++            static void AddCmdMemCallback(void* userData, DkCmdBuf cmdbuf, size_t minReqSize);
++
+             int AcquireImageDescriptor(std::shared_ptr<Texture> texture, int image);
+             void FreeImageDescriptor(int image);
+             void SetUniforms(const DKNVGcontext &ctx, int offset, int image);
+diff --git a/library/include/borealis/platforms/switch/switch_video.hpp b/library/include/borealis/platforms/switch/switch_video.hpp
+index 11a213b..566a025 100644
+--- a/library/include/borealis/platforms/switch/switch_video.hpp
++++ b/library/include/borealis/platforms/switch/switch_video.hpp
+@@ -31,7 +31,7 @@ typedef Event _LibNXEvent; // "Event" alone clashes with brls::Event
+ namespace brls
+ {
+ 
+-static constexpr const unsigned FRAMEBUFFERS_COUNT = 2;
++static constexpr const unsigned FRAMEBUFFERS_COUNT = 3;
+ 
+ // deko3d video context
+ class SwitchVideoContext : public VideoContext
+@@ -68,6 +68,8 @@ class SwitchVideoContext : public VideoContext
+ 
+     void queueFlush();
+ 
++    void syncAfterExternalRender(DkFence* doneFence);
++
+   private:
+     _LibNXEvent defaultDisplayResolutionChangeEvent;
+     bool displayResolutionChangeEventReady = true;
+@@ -94,6 +96,7 @@ class SwitchVideoContext : public VideoContext
+ 
+     DkCmdList framebuffersCmdLists[FRAMEBUFFERS_COUNT];
+     DkCmdList renderCmdlist;
++    DkCmdList postExternalRenderCmdlist;
+ 
+     std::optional<CMemPool> imagesPool;
+     std::optional<CMemPool> codePool;
+diff --git a/library/lib/core/application.cpp b/library/lib/core/application.cpp
+index a45103d..319395b 100644
+--- a/library/lib/core/application.cpp
++++ b/library/lib/core/application.cpp
+@@ -206,22 +206,26 @@ bool Application::internalMainLoop()
+     // Trigger RunLoop subscribers
+     runLoopEvent.fire();
+ 
+-    // Free views deletion pool.
+-    // A view deletion might inserts other views to deletionPool
+-    std::deque<View*> undeletedViews;
+-    for (auto view : Application::deletionPool)
++    // Free views deletion pool safely.
++    // Deleting a parent Box may enqueue ptrLocked children via addToFreeQueue(), so swap
++    // out the current batch before iterating (avoiding std::deque iterator invalidation
++    // and never overwriting newly queued children).
++    std::deque<View*> pendingDelete;
++    pendingDelete.swap(Application::deletionPool);
++    for (View* view : pendingDelete)
+     {
++        if (!view)
++            continue;
+         if (!view->isPtrLocked())
+         {
+             delete view;
+         }
+         else
+         {
+-            undeletedViews.push_back(view);
++            Application::addToFreeQueue(view);
+             brls::Logger::verbose("Application: will delete view: {}", view->describe());
+         }
+     }
+-    Application::deletionPool = undeletedViews;
+ 
+     if (Application::limitedFrameTime > 0)
+     {
+@@ -819,15 +823,23 @@ void Application::exit()
+     exitEvent.fire();
+     Logger::info("Exiting...");
+ 
+-    Application::clear();
+-
+-    // Free views deletion pool
+-    for (auto view : Application::deletionPool)
+-        delete view;
++    // Join background async worker BEFORE destroying activities/views so no thread
++    // can touch ptrLocked views or push sync callbacks during teardown.
++    Threading::stop();
+ 
+-    Application::deletionPool.clear();
++    Application::clear();
+ 
+-    Threading::stop();
++    // Free views deletion pool safely (draining any children enqueued during destruction)
++    while (!Application::deletionPool.empty())
++    {
++        std::deque<View*> pendingDelete;
++        pendingDelete.swap(Application::deletionPool);
++        for (View* view : pendingDelete)
++        {
++            if (view)
++                delete view;
++        }
++    }
+ 
+     exitDoneEvent.fire();
+ 
+@@ -1056,7 +1068,9 @@ std::string Application::getLocale()
+ 
+ void Application::addToFreeQueue(View* view)
+ {
+-    if (std::binary_search(deletionPool.cbegin(), deletionPool.cend(), view))
++    if (!view)
++        return;
++    if (std::find(deletionPool.cbegin(), deletionPool.cend(), view) != deletionPool.cend())
+         return;
+ 
+     brls::Logger::verbose("Application::addToFreeQueue {}", view->describe());
+diff --git a/library/lib/core/thread.cpp b/library/lib/core/thread.cpp
+index 3a5162b..32cdd70 100644
+--- a/library/lib/core/thread.cpp
++++ b/library/lib/core/thread.cpp
+@@ -72,8 +72,13 @@ void Threading::sync(const std::function<void()>& func)
+ 
+ void Threading::async(const std::function<void()>& task)
+ {
+-    std::lock_guard<std::mutex> guard(m_async_mutex);
+-    m_async_tasks.push_back(task);
++    {
++        std::lock_guard<std::mutex> guard(m_async_mutex);
++        if (!task_loop_active)
++            return;
++        m_async_tasks.push_back(task);
++    }
++    m_async_cv.notify_one();
+ }
+ 
+ size_t Threading::delay(long milliseconds, const std::function<void()>& func)
+@@ -175,36 +180,63 @@ void Threading::start()
+ 
+ void Threading::stop()
+ {
+-    task_loop_active = false;
++    {
++        std::lock_guard<std::mutex> guard(m_async_mutex);
++        task_loop_active = false;
++        m_async_tasks.clear();
++    }
++    m_async_cv.notify_all();
+ 
+ #ifdef BOREALIS_USE_STD_THREAD
+-    task_loop_thread->join();
+-    delete task_loop_thread;
+-    task_loop_thread = nullptr;
++    if (task_loop_thread)
++    {
++        if (task_loop_thread->joinable())
++            task_loop_thread->join();
++        delete task_loop_thread;
++        task_loop_thread = nullptr;
++    }
+ #else
+-    pthread_join(task_loop_thread, NULL);
++    if (task_loop_thread != pthread_t(0))
++    {
++        pthread_join(task_loop_thread, NULL);
++        task_loop_thread = pthread_t(0);
++    }
+ #endif
++
++    {
++        std::lock_guard<std::mutex> guard(m_sync_mutex);
++        m_sync_functions.clear();
++    }
++    {
++        std::lock_guard<std::mutex> guard(m_delay_mutex);
++        m_delay_tasks.clear();
++        m_delay_cancel_set.clear();
++    }
+ }
+ void Threading::std_task_loop() {
+     task_loop(nullptr);
+ }
+ void* Threading::task_loop(void* a)
+ {
+-    while (task_loop_active)
++    while (true)
+     {
+         std::vector<std::function<void()>> m_tasks_copy;
+         {
+-            std::lock_guard<std::mutex> guard(m_async_mutex);
+-            m_tasks_copy = m_async_tasks;
+-            m_async_tasks.clear();
++            std::unique_lock<std::mutex> guard(m_async_mutex);
++            m_async_cv.wait(guard, []() {
++                return !task_loop_active || !m_async_tasks.empty();
++            });
++            if (!task_loop_active)
++                break;
++            m_tasks_copy.swap(m_async_tasks);
+         }
+ 
+-        for (auto task : m_tasks_copy)
++        for (auto& task : m_tasks_copy)
+         {
++            if (!task_loop_active)
++                break;
+             task();
+         }
+-
+-        retro_sleep(500);
+     }
+     return NULL;
+ }
+@@ -213,6 +245,12 @@ void Threading::start_task_loop()
+ {
+ #ifdef BOREALIS_USE_STD_THREAD
+     task_loop_thread = new std::thread(std_task_loop);
++#elif defined(__SWITCH__)
++    pthread_attr_t attr{};
++    pthread_attr_init(&attr);
++    pthread_attr_setstacksize(&attr, 512 * 1024);
++    pthread_create(&task_loop_thread, &attr, task_loop, NULL);
++    pthread_attr_destroy(&attr);
+ #else
+     pthread_create(&task_loop_thread, NULL, task_loop, NULL);
+ #endif
+diff --git a/library/lib/extern/nanovg/deko3d/dk_renderer.cpp b/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
+index 9b3d8dc..366d117 100644
+--- a/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
++++ b/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
+@@ -35,10 +35,17 @@ namespace nvg {
+             /* Allocate memory from the pool for the image. */
+             const size_t imageSize = type == NVG_TEXTURE_RGBA ? w * h * 4 : w * h;
+             CMemPool::Handle tempimgmem = scratchPool.allocate(imageSize, DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
++            if (!tempimgmem) {
++                return;
++            }
+             memcpy(tempimgmem.getCpuAddr(), data, imageSize);
+ 
+             dk::UniqueCmdBuf tempcmdbuf = dk::CmdBufMaker{device}.create();
+             CMemPool::Handle tempcmdmem = scratchPool.allocate(DK_MEMBLOCK_ALIGNMENT);
++            if (!tempcmdmem) {
++                tempimgmem.destroy();
++                return;
++            }
+             tempcmdbuf.addMemory(tempcmdmem.getMemBlock(), tempcmdmem.getOffset(), tempcmdmem.getSize());
+ 
+             dk::ImageView imageView{image};
+@@ -60,7 +67,7 @@ namespace nvg {
+         m_image_mem.destroy();
+     }
+ 
+-    void Texture::Initialize(CMemPool &image_pool, CMemPool &scratch_pool, dk::Device device, dk::Queue queue, int type, int w, int h, int image_flags, const u8 *data) {
++    bool Texture::Initialize(CMemPool &image_pool, CMemPool &scratch_pool, dk::Device device, dk::Queue queue, int type, int w, int h, int image_flags, const u8 *data) {
+         m_texture_descriptor = {
+             .width = w,
+             .height = h,
+@@ -80,6 +87,9 @@ namespace nvg {
+ 
+         /* Initialize image. */
+         m_image_mem = image_pool.allocate(layout.getSize(), layout.getAlignment());
++        if (!m_image_mem) {
++            return false;
++        }
+         m_image.initialize(layout, m_image_mem.getMemBlock(), m_image_mem.getOffset());
+         m_image_descriptor.initialize(m_image);
+ 
+@@ -87,6 +97,7 @@ namespace nvg {
+         if (data != nullptr) {
+             UpdateImage(m_image, scratch_pool, device, queue, type, 0, 0, w, h, data);
+         }
++        return true;
+     }
+ 
+     int Texture::GetId() {
+@@ -110,7 +121,10 @@ namespace nvg {
+     {
+         printf("DkRenderer create\n");
+         /* Create a dynamic command buffer and allocate memory for it. */
+-        m_dyn_cmd_buf = dk::CmdBufMaker{m_device}.create();
++        m_dyn_cmd_buf = dk::CmdBufMaker{m_device}
++            .setUserData(this)
++            .setCbAddMem(&DkRenderer::AddCmdMemCallback)
++            .create();
+         m_dyn_cmd_mem.allocate(m_data_mem_pool, DynamicCmdSize);
+ 
+         m_image_descriptor_set.allocate(m_data_mem_pool);
+@@ -152,6 +166,12 @@ namespace nvg {
+     }
+ 
+     DkRenderer::~DkRenderer() {
++        m_queue.waitIdle();
++        for (auto& h : m_overflow_cmd_mems) {
++            h.destroy();
++        }
++        m_overflow_cmd_mems.clear();
++
+         if (m_vertex_buffer) {
+             m_vertex_buffer->destroy();
+         }
+@@ -161,6 +181,18 @@ namespace nvg {
+         m_textures.clear();
+     }
+ 
++    void DkRenderer::AddCmdMemCallback(void* userData, DkCmdBuf cmdbuf, size_t minReqSize) {
++        auto* self = static_cast<DkRenderer*>(userData);
++        size_t allocSize = minReqSize > 0x80000 ? minReqSize : 0x80000;
++        allocSize = (allocSize + DK_CMDMEM_ALIGNMENT - 1) & ~(DK_CMDMEM_ALIGNMENT - 1);
++        CMemPool::Handle mem = self->m_data_mem_pool.allocate(static_cast<uint32_t>(allocSize), DK_CMDMEM_ALIGNMENT);
++        if (!mem) {
++            return;
++        }
++        dkCmdBufAddMemory(cmdbuf, mem.getMemBlock(), mem.getOffset(), mem.getSize());
++        self->m_overflow_cmd_mems.push_back(mem);
++    }
++
+     int DkRenderer::AcquireImageDescriptor(std::shared_ptr<Texture> texture, int image) {
+         int free_image_descriptor = m_last_image_descriptor + 1;
+         int mapping = 0;
+@@ -192,7 +224,9 @@ namespace nvg {
+ 
+         /* Update the map. */
+         m_image_descriptor_mappings[free_image_descriptor] = image;
+-        m_last_image_descriptor = free_image_descriptor;
++        if (free_image_descriptor > m_last_image_descriptor) {
++            m_last_image_descriptor = free_image_descriptor;
++        }
+         return free_image_descriptor;
+     }
+ 
+@@ -216,7 +250,9 @@ namespace nvg {
+ 
+         /* Update the map. */
+         m_image_descriptor_mappings[free_image_descriptor] = free_image_descriptor;
+-        m_last_image_descriptor = free_image_descriptor;
++        if (free_image_descriptor > m_last_image_descriptor) {
++            m_last_image_descriptor = free_image_descriptor;
++        }
+         return free_image_descriptor;
+     }
+ 
+@@ -452,7 +488,9 @@ namespace nvg {
+     int DkRenderer::CreateTexture(const DKNVGcontext &ctx, int type, int w, int h, int image_flags, const unsigned char* data) {
+         const auto texture_id = m_next_texture_id++;
+         auto texture = std::make_shared<Texture>(texture_id);
+-        texture->Initialize(m_image_mem_pool, m_data_mem_pool, m_device, m_queue, type, w, h, image_flags, data);
++        if (!texture->Initialize(m_image_mem_pool, m_data_mem_pool, m_device, m_queue, type, w, h, image_flags, data)) {
++            return 0;
++        }
+         m_textures.push_back(texture);
+         return texture->GetId();
+     }
+@@ -463,6 +501,9 @@ namespace nvg {
+         for (auto it = m_textures.begin(); it != m_textures.end();) {
+             /* Remove textures with the given id. */
+             if ((*it)->GetId() == image) {
++                if (!found) {
++                    m_queue.waitIdle();
++                }
+                 it = m_textures.erase(it);
+                 found = true;
+             } else {
+@@ -529,6 +570,12 @@ namespace nvg {
+         if (ctx.ncalls > 0) {
+             /* Prepare dynamic command buffer. */
+             m_dyn_cmd_mem.begin(m_dyn_cmd_buf);
++            if (!m_overflow_cmd_mems.empty()) {
++                for (auto& h : m_overflow_cmd_mems) {
++                    h.destroy();
++                }
++                m_overflow_cmd_mems.clear();
++            }
+ 
+             /* Update buffers with data. */
+             this->UpdateVertexBuffer(ctx.verts, ctx.nverts * sizeof(NVGvertex));
+diff --git a/library/lib/platforms/switch/switch_video.cpp b/library/lib/platforms/switch/switch_video.cpp
+index 7fb0663..33f04c1 100644
+--- a/library/lib/platforms/switch/switch_video.cpp
++++ b/library/lib/platforms/switch/switch_video.cpp
+@@ -28,9 +28,9 @@ limitations under the License.
+ #define DOCKED_WIDTH 1920.f
+ #define DOCKED_HEIGHT 1080.f
+ 
+-#define IMAGES_POOL_SIZE 4 * 1024 * 1024
++#define IMAGES_POOL_SIZE 32 * 1024 * 1024
+ #define CODE_POOL_SIZE 128 * 1024
+-#define DATA_POOL_SIZE 1 * 1024 * 1024
++#define DATA_POOL_SIZE 4 * 1024 * 1024
+ 
+ namespace brls
+ {
+@@ -120,6 +120,7 @@ void SwitchVideoContext::createFramebufferResources()
+ 
+     // Create the swapchain using the framebuffers
+     this->swapchain = dk::SwapchainMaker { this->device, nwindowGetDefault(), fbArray }.create();
++    this->swapchain.setSwapInterval(VideoContext::swapInterval);
+ 
+     // Generate the main rendering cmdlist
+     this->recordStaticCommands();
+@@ -153,6 +154,11 @@ void SwitchVideoContext::recordStaticCommands()
+     this->cmdbuf.bindColorWriteState(colorWriteState);
+ 
+     this->renderCmdlist = cmdbuf.finishList();
++
++    // Flush/invalidate L2 & Image caches after an external DkQueue (e.g. libmpv_dk)
++    // renders into the swapchain framebuffer and signals doneFence without cache flush.
++    this->cmdbuf.barrier(DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Image);
++    this->postExternalRenderCmdlist = cmdbuf.finishList();
+ }
+ 
+ void SwitchVideoContext::updateWindowSize()
+@@ -316,4 +322,11 @@ void SwitchVideoContext::queueFlush()
+     dkQueueFlush(this->queue);
+ }
+ 
++void SwitchVideoContext::syncAfterExternalRender(DkFence* doneFence)
++{
++    if (doneFence)
++        dkQueueWaitFence(this->queue, doneFence);
++    this->queue.submitCommands(this->postExternalRenderCmdlist);
++}
++
+ } // namespace brls
+diff --git a/library/lib/platforms/switch/switch_wrapper.c b/library/lib/platforms/switch/switch_wrapper.c
+index 3faad3b..d0eb485 100644
+--- a/library/lib/platforms/switch/switch_wrapper.c
++++ b/library/lib/platforms/switch/switch_wrapper.c
+@@ -54,12 +54,29 @@ void userAppInit()
+     psmInitialize();
+     nifmInitialize(NifmServiceType_User);
+     lblInitialize();
++    if (hosversionBefore(8, 0, 0))
++    {
++        pcvInitialize();
++    }
++    else
++    {
++        clkrstInitialize();
++    }
+ }
+ 
+ void userAppExit()
+ {
+     printf("userAppExit\n");
+ 
++    // clock/performance service
++    if (hosversionBefore(8, 0, 0))
++    {
++        pcvExit();
++    }
++    else
++    {
++        clkrstExit();
++    }
+     // backlight
+     lblExit();
+     // network state

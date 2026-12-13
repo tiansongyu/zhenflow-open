@@ -1,0 +1,23 @@
+# Production reverse-proxy template for self-hosted ZhenFlow deployments.
+# Replace `:8090` with your own domain (e.g. `cinema.example.com`) for automatic HTTPS.
+
+:8090 {
+    @assets path /assets/*
+    header @assets Cache-Control "public, max-age=31536000, immutable"
+
+    @media_svg path /api/v1/media/poster/* /api/v1/media/backdrop/*
+    handle @media_svg {
+        reverse_proxy zhenflow:8080
+    }
+
+    handle /api/* {
+        encode zstd gzip
+        reverse_proxy zhenflow:8080
+    }
+
+    handle {
+        encode zstd gzip
+        header / Cache-Control "no-cache"
+        reverse_proxy zhenflow:8080
+    }
+}

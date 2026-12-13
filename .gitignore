@@ -1,0 +1,39 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Runtime data & secrets
+/data/
+*.env
+.env.*
+secrets/
+*.pem
+*.key
+
+# Node / Web
+apps/web/node_modules/
+apps/web/dist/
+apps/web/.vite/
+
+# Android TV / Gradle
+apps/tv/.gradle/
+apps/tv/.kotlin/
+apps/tv/build/
+apps/tv/app/build/
+apps/tv/local.properties
+*.apk
+*.aab
+
+# Native / Switch CMake builds
+apps/native/cmake-build-*/
+apps/native/build/
+*.nro
+*.nacp
+*.elf
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

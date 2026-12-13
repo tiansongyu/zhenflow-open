@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.15)
+
+# cpr (HTTP client with persistent connection pooling)
+if (USE_SYSTEM_CPR)
+    find_package(cpr CONFIG REQUIRED)
+else ()
+    if (USE_SYSTEM_CURL)
+        set(CPR_USE_SYSTEM_CURL ON)
+    else ()
+        set(CPR_USE_SYSTEM_CURL OFF)
+    endif ()
+    set(BUILD_SHARED_LIBS OFF)
+    set(CPR_ENABLE_SSL ON)
+    if (PLATFORM_SWITCH)
+        set(CPR_USE_SYSTEM_CURL ON)
+        set(CPR_FORCE_MBEDTLS_BACKEND ON)
+    endif ()
+    add_subdirectory(cpr EXCLUDE_FROM_ALL)
+endif ()
+
+# Disable OpenCC (not needed by ZhenFlow Simplified Chinese UI)
+set(BRLS_USE_OPENCC OFF)
+
+# QR-Code-generator (RFC 8628 Switch login + Quark BYOA QR)
+if (USE_SYSTEM_QRCODEGEN)
+    find_package(qrcodegencpp REQUIRED GLOBAL)
+    add_library(qrcode ALIAS qrcodegencpp::qrcodegencpp)
+else ()
+    add_library(qrcode STATIC ${CMAKE_CURRENT_SOURCE_DIR}/QR-Code-generator/cpp/qrcodegen.cpp)
+    target_include_directories(qrcode PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/QR-Code-generator/cpp)
+    set_property(TARGET qrcode PROPERTY CXX_STANDARD 17)
+endif ()
+
+# Borealis UI framework
+add_subdirectory(borealis/library)
+
+add_library(zhenflowLibExtra INTERFACE)
+target_link_libraries(zhenflowLibExtra INTERFACE cpr::cpr qrcode)
