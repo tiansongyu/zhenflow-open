@@ -192,6 +192,10 @@ pub struct MediaDetail {
     pub special_episode_count: i32,
     pub default_item_id: Option<String>,
     pub source_summary: SourceSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_items: Option<MediaItemsResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_sources: Option<ItemSourcesResponse>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -365,4 +369,28 @@ pub struct ProgressResponse {
     pub completed: bool,
     pub revision: i64,
     pub next_item_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHistoryEntry {
+    pub id: Uuid,
+    pub query: String,
+    pub search_count: i64,
+    pub first_searched_at: DateTime<Utc>,
+    pub last_searched_at: DateTime<Utc>,
+    pub searched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHistoryListResponse {
+    pub items: Vec<SearchHistoryEntry>,
+    pub total: usize,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotSearchResponse {
+    pub items: Vec<String>,
+    pub terms: Vec<String>,
+    pub total: usize,
 }

@@ -70,7 +70,7 @@ async fn spa_fallback(State(state): State<AppState>, uri: Uri) -> impl IntoRespo
     )
 }
 
-fn safe_join(root: &PathBuf, rel: &str) -> Option<PathBuf> {
+fn safe_join(root: &std::path::Path, rel: &str) -> Option<PathBuf> {
     if rel.is_empty() || rel.contains("..") {
         return None;
     }

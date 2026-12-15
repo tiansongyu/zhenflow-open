@@ -12,6 +12,7 @@ use crate::{
     },
     error::{AppError, AppResult},
     provider::{CatalogFilter, MediaProvider},
+    ranking::{sanitize_f64, sanitize_search_query},
 };
 
 #[derive(Debug, Clone)]
@@ -385,19 +386,46 @@ impl DemoMediaProvider {
         }
     }
 
-    fn matches_query(e: &DemoEntry, q_lower: &str) -> Option<String> {
+    /// Match and deterministically score a query against an entry.
+    /// Higher score = stronger match; returns `(score, matched_alias)`.
+    fn score_query(e: &DemoEntry, q_lower: &str) -> Option<(f64, String)> {
+        let rating_tiebreak = sanitize_f64(e.rating).clamp(0.0, 10.0) * 0.01;
         if q_lower.is_empty() {
-            return Some(e.title.clone());
+            return Some((1.0 + rating_tiebreak, e.title.clone()));
         }
-        if e.title.to_lowercase().contains(q_lower) {
-            return Some(e.title.clone());
+
+        let title_lower = e.title.to_lowercase();
+        let orig_lower = e.original_title.to_lowercase();
+
+        if title_lower == q_lower {
+            return Some((100.0 + rating_tiebreak, e.title.clone()));
         }
-        if e.original_title.to_lowercase().contains(q_lower) {
-            return Some(e.original_title.clone());
+        if orig_lower == q_lower {
+            return Some((96.0 + rating_tiebreak, e.original_title.clone()));
         }
-        if e.genres.iter().any(|g| g.to_lowercase().contains(q_lower)) {
-            return Some(e.title.clone());
+        if title_lower.starts_with(q_lower) {
+            return Some((85.0 + rating_tiebreak, e.title.clone()));
         }
+        if orig_lower.starts_with(q_lower) {
+            return Some((80.0 + rating_tiebreak, e.original_title.clone()));
+        }
+        if title_lower.contains(q_lower) {
+            return Some((70.0 + rating_tiebreak, e.title.clone()));
+        }
+        if orig_lower.contains(q_lower) {
+            return Some((65.0 + rating_tiebreak, e.original_title.clone()));
+        }
+
+        let full_py: String = e
+            .title
+            .chars()
+            .filter_map(|c| c.to_pinyin().map(|p| p.plain().to_string()))
+            .collect();
+        if !full_py.is_empty() && full_py.contains(q_lower) {
+            let bonus = if full_py.starts_with(q_lower) { 5.0 } else { 0.0 };
+            return Some((55.0 + bonus + rating_tiebreak, e.title.clone()));
+        }
+
         let initials: String = e
             .title
             .chars()
@@ -407,16 +435,13 @@ impl DemoMediaProvider {
                     .or_else(|| c.is_ascii_alphanumeric().then(|| c.to_ascii_lowercase()))
             })
             .collect();
-        if initials.contains(q_lower) {
-            return Some(format!("{} ({})", e.title, initials));
+        if !initials.is_empty() && initials.contains(q_lower) {
+            let bonus = if initials.starts_with(q_lower) { 5.0 } else { 0.0 };
+            return Some((45.0 + bonus + rating_tiebreak, format!("{} ({})", e.title, initials)));
         }
-        let full_py: String = e
-            .title
-            .chars()
-            .filter_map(|c| c.to_pinyin().map(|p| p.plain().to_string()))
-            .collect();
-        if full_py.contains(q_lower) {
-            return Some(e.title.clone());
+
+        if e.genres.iter().any(|g| g.to_lowercase().contains(q_lower)) {
+            return Some((35.0 + rating_tiebreak, e.title.clone()));
         }
         None
     }
@@ -524,13 +549,17 @@ impl MediaProvider for DemoMediaProvider {
 
         match filter.sort.as_deref() {
             Some("year_desc") | Some("newest") => {
-                items.sort_by(|a, b| b.release_year.cmp(&a.release_year));
+                items.sort_by(|a, b| {
+                    b.release_year
+                        .cmp(&a.release_year)
+                        .then_with(|| a.id.cmp(&b.id))
+                });
             }
             Some("rating_desc") | Some("rating") => {
                 items.sort_by(|a, b| {
-                    b.vote_average
-                        .unwrap_or(0.0)
-                        .total_cmp(&a.vote_average.unwrap_or(0.0))
+                    sanitize_f64(b.vote_average.unwrap_or(0.0))
+                        .total_cmp(&sanitize_f64(a.vote_average.unwrap_or(0.0)))
+                        .then_with(|| a.id.cmp(&b.id))
                 });
             }
             _ => {}
@@ -543,46 +572,56 @@ impl MediaProvider for DemoMediaProvider {
     }
 
     async fn search(&self, query: &str, category: Option<&str>) -> AppResult<Vec<MediaCard>> {
-        let q = query.trim().to_lowercase();
-        let results = self
+        let q = sanitize_search_query(query)
+            .map(|(_, norm)| norm)
+            .unwrap_or_default();
+        let mut scored: Vec<(f64, &DemoEntry)> = self
             .entries
             .iter()
-            .filter(|e| {
+            .filter_map(|e| {
                 if let Some(cat) = category
                     && !cat.is_empty()
                     && cat != "all"
                     && e.content_category != cat
                 {
-                    return false;
+                    return None;
                 }
-                Self::matches_query(e, &q).is_some()
+                Self::score_query(e, &q).map(|(score, _)| (sanitize_f64(score), e))
             })
-            .map(|e| self.card_of(e))
             .collect();
-        Ok(results)
+        scored.sort_by(|(sa, a), (sb, b)| sb.total_cmp(sa).then_with(|| a.id.cmp(&b.id)));
+        Ok(scored.into_iter().map(|(_, e)| self.card_of(e)).collect())
     }
 
     async fn suggest(&self, query: &str, limit: usize) -> AppResult<Vec<SuggestItem>> {
-        let q = query.trim().to_lowercase();
+        let q = sanitize_search_query(query)
+            .map(|(_, norm)| norm)
+            .unwrap_or_default();
         let max_items = if limit == 0 { 8 } else { limit.min(20) };
-        let items = self
+        let mut scored: Vec<(f64, &DemoEntry, String)> = self
             .entries
             .iter()
             .filter_map(|e| {
-                Self::matches_query(e, &q).map(|matched_alias| SuggestItem {
-                    id: e.id.clone(),
-                    kind: e.kind.clone(),
-                    content_category: e.content_category.clone(),
-                    title: e.title.clone(),
-                    original_title: Some(e.original_title.clone()),
-                    matched_alias,
-                    release_year: Some(e.release_year),
-                    poster_url: Some(format!("/api/v1/media/poster/{}.svg", e.slug)),
-                    douban_rating: Some(e.rating),
-                    has_quark: false,
-                })
+                Self::score_query(e, &q).map(|(score, alias)| (sanitize_f64(score), e, alias))
             })
+            .collect();
+        scored.sort_by(|(sa, a, _), (sb, b, _)| sb.total_cmp(sa).then_with(|| a.id.cmp(&b.id)));
+
+        let items = scored
+            .into_iter()
             .take(max_items)
+            .map(|(_, e, matched_alias)| SuggestItem {
+                id: e.id.clone(),
+                kind: e.kind.clone(),
+                content_category: e.content_category.clone(),
+                title: e.title.clone(),
+                original_title: Some(e.original_title.clone()),
+                matched_alias,
+                release_year: Some(e.release_year),
+                poster_url: Some(format!("/api/v1/media/poster/{}.svg", e.slug)),
+                douban_rating: Some(e.rating),
+                has_quark: false,
+            })
             .collect();
         Ok(items)
     }
@@ -634,6 +673,8 @@ impl MediaProvider for DemoMediaProvider {
                 quark_count: 0,
                 standard_count: 2,
             },
+            initial_items: None,
+            initial_sources: None,
         }))
     }
 
@@ -942,4 +983,64 @@ fn xml_escape(input: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn search_ranking_is_deterministic_and_handles_unicode_and_control_chars() {
+        let provider = DemoMediaProvider::new(None);
+
+        // Exact title outranks partial/genre matches deterministically
+        let res = provider.search("辛特尔", None).await.unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "demo-sintel");
+
+        // Control chars, whitespace, CJK, emoji never panic
+        for q in [
+            "",
+            "   \t\r\n  ",
+            "\u{0000}\u{001b}[31m",
+            "🎬🚀🔥",
+            "  TEARS\u{0007}  of   Steel ",
+            "dxzm",
+            "钢铁",
+        ] {
+            let r1 = provider.search(q, None).await.unwrap();
+            let r2 = provider.search(q, None).await.unwrap();
+            let ids1: Vec<&str> = r1.iter().map(|c| c.id.as_str()).collect();
+            let ids2: Vec<&str> = r2.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(ids1, ids2, "search must be deterministic for query {q:?}");
+        }
+
+        // Sanitized query with control chars still matches Tears of Steel
+        let ctrl = provider.search("  TEARS\u{0000} of\tSteel ", None).await.unwrap();
+        assert_eq!(ctrl.len(), 1);
+        assert_eq!(ctrl[0].id, "demo-tears-of-steel");
+    }
+
+    #[tokio::test]
+    async fn search_and_catalog_are_nan_immune() {
+        let mut provider = DemoMediaProvider::new(None);
+        provider.entries[0].rating = f64::NAN;
+        provider.entries[1].rating = f64::INFINITY;
+        provider.entries[2].rating = f64::NEG_INFINITY;
+
+        let search_res = provider.search("", None).await.unwrap();
+        assert_eq!(search_res.len(), provider.entries.len());
+
+        let (catalog_res, total) = provider
+            .list_catalog(&CatalogFilter {
+                sort: Some("rating_desc".into()),
+                limit: 24,
+                offset: 0,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(total, provider.entries.len());
+        assert_eq!(catalog_res.len(), provider.entries.len());
+    }
 }

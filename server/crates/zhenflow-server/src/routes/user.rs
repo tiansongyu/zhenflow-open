@@ -4,15 +4,20 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post, put},
 };
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::{
     auth::{hash_password, require_auth, verify_password},
-    domain::{MediaCard, ProgressResponse, UserPreferences, UserSessionDto, WatchHistoryEntry, WatchlistItem},
+    domain::{
+        AuthUser, MediaCard, ProgressResponse, SearchHistoryEntry, SearchHistoryListResponse,
+        UserPreferences, UserSessionDto, WatchHistoryEntry, WatchlistItem,
+    },
     error::{AppError, AppResult},
-    state::{AppState, StoredHistory, StoredProgress, StoredWatchlist},
+    ranking::{dedupe_history_by_media, sanitize_search_query},
+    state::{AppState, StoredHistory, StoredProgress, StoredSearchHistory, StoredWatchlist},
 };
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +61,17 @@ struct HistoryQuery {
 }
 
 #[derive(Debug, Deserialize, Default)]
+struct SearchHistoryQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddSearchHistoryReq {
+    query: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
 struct MergeGuestReq {
     #[serde(default)]
     watchlist: Vec<serde_json::Value>,
@@ -63,6 +79,11 @@ struct MergeGuestReq {
     progress: Vec<serde_json::Value>,
     #[serde(default)]
     history: Vec<serde_json::Value>,
+    #[serde(default)]
+    search_history: Vec<String>,
+    preferences: Option<UserPreferences>,
+    #[serde(default)]
+    apply_preferences: bool,
 }
 
 async fn get_me(
@@ -88,7 +109,7 @@ async fn update_me(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<UpdateProfileReq>,
-) -> AppResult<Json<serde_json::Value>> {
+) -> AppResult<Json<AuthUser>> {
     let ctx = require_auth(&state, &headers).await?;
     let updated = {
         let mut store = state.store.write().await;
@@ -107,7 +128,7 @@ async fn update_me(
         user.to_auth_user()
     };
     state.save().await;
-    Ok(Json(serde_json::to_value(updated).unwrap()))
+    Ok(Json(updated))
 }
 
 async fn change_password(
@@ -207,7 +228,7 @@ async fn list_sessions(
             is_current: s.id == ctx.session_id,
         })
         .collect();
-    sessions.sort_by(|a, b| b.last_used_at.cmp(&a.last_used_at));
+    sessions.sort_by_key(|s| std::cmp::Reverse(s.last_used_at));
     Ok(Json(serde_json::json!({ "sessions": sessions })))
 }
 
@@ -244,7 +265,7 @@ async fn list_watchlist(
             .filter(|w| w.user_id == ctx.user.id)
             .cloned()
             .collect();
-        r.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        r.sort_by_key(|w| std::cmp::Reverse(w.updated_at));
         r
     };
 
@@ -344,14 +365,13 @@ async fn list_history(
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let rows = {
         let store = state.store.read().await;
-        let mut r: Vec<_> = store
+        let raw: Vec<_> = store
             .history
             .iter()
             .filter(|h| h.user_id == ctx.user.id)
             .cloned()
             .collect();
-        r.sort_by(|a, b| b.watched_at.cmp(&a.watched_at));
-        r
+        dedupe_history_by_media(raw)
     };
 
     let mut items = Vec::new();
@@ -492,17 +512,264 @@ async fn update_progress(
     }))
 }
 
+fn to_search_history_dto(row: &StoredSearchHistory) -> SearchHistoryEntry {
+    SearchHistoryEntry {
+        id: row.id,
+        query: row.query.clone(),
+        search_count: row.search_count,
+        first_searched_at: row.first_searched_at,
+        last_searched_at: row.last_searched_at,
+        searched_at: row.last_searched_at,
+    }
+}
+
+fn upsert_search_history_entry(
+    entries: &mut Vec<StoredSearchHistory>,
+    user_id: Uuid,
+    clean: String,
+    normalized: String,
+    at: DateTime<Utc>,
+) -> StoredSearchHistory {
+    if let Some(existing) = entries
+        .iter_mut()
+        .find(|e| e.user_id == user_id && e.normalized_query == normalized)
+    {
+        existing.query = clean;
+        existing.search_count = existing.search_count.saturating_add(1);
+        if at >= existing.last_searched_at {
+            existing.last_searched_at = at;
+        }
+        existing.clone()
+    } else {
+        let row = StoredSearchHistory {
+            id: Uuid::now_v7(),
+            user_id,
+            query: clean,
+            normalized_query: normalized,
+            search_count: 1,
+            first_searched_at: at,
+            last_searched_at: at,
+        };
+        entries.push(row.clone());
+        row
+    }
+}
+
+async fn list_search_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<SearchHistoryQuery>,
+) -> AppResult<Json<SearchHistoryListResponse>> {
+    let ctx = require_auth(&state, &headers).await?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0);
+
+    let (items, total, has_more) = {
+        let store = state.store.read().await;
+        let mut rows: Vec<&StoredSearchHistory> = store
+            .search_history
+            .iter()
+            .filter(|e| e.user_id == ctx.user.id)
+            .collect();
+        rows.sort_by(|a, b| {
+            b.last_searched_at
+                .cmp(&a.last_searched_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        let total = rows.len();
+        let items: Vec<SearchHistoryEntry> = rows
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(to_search_history_dto)
+            .collect();
+        let has_more = offset.saturating_add(items.len()) < total;
+        (items, total, has_more)
+    };
+
+    Ok(Json(SearchHistoryListResponse {
+        items,
+        total,
+        has_more,
+    }))
+}
+
+async fn add_search_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AddSearchHistoryReq>,
+) -> AppResult<Json<SearchHistoryEntry>> {
+    let ctx = require_auth(&state, &headers).await?;
+    let Some((clean, normalized)) = sanitize_search_query(&req.query) else {
+        return Err(AppError::BadRequest("search query cannot be empty".into()));
+    };
+    let now = Utc::now();
+    let saved = {
+        let mut store = state.store.write().await;
+        upsert_search_history_entry(&mut store.search_history, ctx.user.id, clean, normalized, now)
+    };
+    state.save().await;
+    Ok(Json(to_search_history_dto(&saved)))
+}
+
+async fn delete_search_history_entry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let ctx = require_auth(&state, &headers).await?;
+    {
+        let mut store = state.store.write().await;
+        store
+            .search_history
+            .retain(|e| !(e.user_id == ctx.user.id && e.id == id));
+    }
+    state.save().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn clear_search_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<StatusCode> {
+    let ctx = require_auth(&state, &headers).await?;
+    {
+        let mut store = state.store.write().await;
+        store.search_history.retain(|e| e.user_id != ctx.user.id);
+    }
+    state.save().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn merge_guest(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<MergeGuestReq>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let _ctx = require_auth(&state, &headers).await?;
+    let ctx = require_auth(&state, &headers).await?;
+    let now = Utc::now();
+
+    let (merged_watchlist, merged_progress, merged_search_history, preferences_applied) = {
+        let mut store = state.store.write().await;
+
+        let mut wl_count = 0usize;
+        for entry in &req.watchlist {
+            let Some(media_id) = entry.get("media_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let status = entry
+                .get("list_status")
+                .or_else(|| entry.get("status"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("want_to_watch")
+                .to_string();
+            if let Some(existing) = store
+                .watchlist
+                .iter_mut()
+                .find(|w| w.user_id == ctx.user.id && w.media_id == media_id)
+            {
+                existing.list_status = status;
+                existing.updated_at = now;
+            } else {
+                store.watchlist.push(StoredWatchlist {
+                    user_id: ctx.user.id,
+                    media_id: media_id.to_string(),
+                    list_status: status,
+                    added_at: now,
+                    updated_at: now,
+                });
+            }
+            wl_count += 1;
+        }
+
+        let mut prog_count = 0usize;
+        for entry in &req.progress {
+            let Some(item_id) = entry
+                .get("playable_item_id")
+                .or_else(|| entry.get("item_id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let pos = entry
+                .get("position_ms")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .max(0);
+            let dur = entry.get("duration_ms").and_then(|v| v.as_i64());
+            let media_id = entry
+                .get("media_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let completed = dur
+                .filter(|d| *d > 0)
+                .is_some_and(|d| pos as f64 / d as f64 >= 0.92);
+            if let Some(existing) = store
+                .progress
+                .iter_mut()
+                .find(|p| p.user_id == ctx.user.id && p.item_id == item_id)
+            {
+                if pos > existing.position_ms {
+                    existing.position_ms = pos;
+                    existing.duration_ms = dur.or(existing.duration_ms);
+                    existing.completed = completed;
+                    existing.revision += 1;
+                    existing.updated_at = now;
+                }
+            } else {
+                store.progress.push(StoredProgress {
+                    user_id: ctx.user.id,
+                    media_id,
+                    item_id: item_id.to_string(),
+                    position_ms: pos,
+                    duration_ms: dur,
+                    completed,
+                    revision: 1,
+                    updated_at: now,
+                });
+            }
+            prog_count += 1;
+        }
+
+        // Deduplicate guest search history terms preserving newest-first ordering
+        // (index 0 in guest list receives the most recent timestamp).
+        let mut seen_terms = HashSet::new();
+        let mut clean_terms = Vec::new();
+        for raw_term in &req.search_history {
+            if let Some((clean, norm)) = sanitize_search_query(raw_term)
+                && seen_terms.insert(norm.clone())
+            {
+                clean_terms.push((clean, norm));
+            }
+        }
+        let search_count = clean_terms.len();
+        for (idx, (clean, norm)) in clean_terms.into_iter().enumerate() {
+            let stamped = now - Duration::milliseconds(idx as i64);
+            upsert_search_history_entry(&mut store.search_history, ctx.user.id, clean, norm, stamped);
+        }
+
+        let mut prefs_applied = false;
+        if req.apply_preferences
+            && let Some(ref prefs) = req.preferences
+            && let Some(user) = store.users.iter_mut().find(|u| u.id == ctx.user.id)
+        {
+            user.preferences = prefs.clone();
+            user.updated_at = now;
+            prefs_applied = true;
+        }
+
+        (wl_count, prog_count, search_count, prefs_applied)
+    };
+
+    state.save().await;
     Ok(Json(serde_json::json!({
-        "merged_watchlist": req.watchlist.len(),
-        "merged_progress": req.progress.len(),
+        "merged_watchlist": merged_watchlist,
+        "merged_progress": merged_progress,
         "merged_history": req.history.len(),
-        "preferences_applied": true
+        "merged_search_history": merged_search_history,
+        "preferences_applied": preferences_applied
     })))
 }
 
@@ -526,6 +793,13 @@ pub fn routes() -> Router<AppState> {
         .route("/me/watchlist/{media_id}", put(upsert_watchlist).delete(delete_watchlist))
         .route("/me/history", get(list_history).delete(clear_history))
         .route("/me/history/{id}", delete(delete_history_entry))
+        .route(
+            "/me/search-history",
+            get(list_search_history)
+                .post(add_search_history)
+                .delete(clear_search_history),
+        )
+        .route("/me/search-history/{id}", delete(delete_search_history_entry))
         .route("/me/progress/{item_id}", put(update_progress))
         .route("/me/cloud/accounts", get(cloud_accounts_stub))
         .route("/me/cloud/quark/refresh", post(cloud_accounts_stub))

@@ -101,6 +101,17 @@ pub struct StoredAudit {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredSearchHistory {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub query: String,
+    pub normalized_query: String,
+    pub search_count: i64,
+    pub first_searched_at: DateTime<Utc>,
+    pub last_searched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TvQrLoginSession {
     pub session_id: String,
     pub user_code: String,
@@ -121,8 +132,52 @@ pub struct PersistedStore {
     pub history: Vec<StoredHistory>,
     pub watchlist: Vec<StoredWatchlist>,
     pub audits: Vec<StoredAudit>,
-    #[serde(default)]
-    pub search_history: HashMap<Uuid, Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_search_history")]
+    pub search_history: Vec<StoredSearchHistory>,
+}
+
+fn deserialize_search_history<'de, D>(
+    deserializer: D,
+) -> Result<Vec<StoredSearchHistory>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum CompatSearchHistory {
+        Entries(Vec<StoredSearchHistory>),
+        LegacyMap(HashMap<Uuid, Vec<String>>),
+    }
+
+    match Option::<CompatSearchHistory>::deserialize(deserializer)? {
+        None => Ok(Vec::new()),
+        Some(CompatSearchHistory::Entries(entries)) => Ok(entries),
+        Some(CompatSearchHistory::LegacyMap(map)) => {
+            let now = Utc::now();
+            let mut out = Vec::new();
+            for (user_id, terms) in map {
+                for term in terms {
+                    if let Some((clean, normalized)) =
+                        crate::ranking::sanitize_search_query(&term)
+                        && !out.iter().any(|e: &StoredSearchHistory| {
+                            e.user_id == user_id && e.normalized_query == normalized
+                        })
+                    {
+                        out.push(StoredSearchHistory {
+                            id: Uuid::now_v7(),
+                            user_id,
+                            query: clean,
+                            normalized_query: normalized,
+                            search_count: 1,
+                            first_searched_at: now,
+                            last_searched_at: now,
+                        });
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
 }
 
 #[derive(Clone)]

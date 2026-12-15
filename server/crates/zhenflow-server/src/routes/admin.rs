@@ -297,7 +297,7 @@ async fn admin_create_user(
             updated_at: now,
         };
         let uid = user.id;
-        store.users.push(user);
+        store.users.push(user.clone());
         AppState::record_audit(
             &mut store,
             Some(&ctx.user),
@@ -306,8 +306,7 @@ async fn admin_create_user(
             Some(uid.to_string()),
             serde_json::json!({ "username": username }),
         );
-        let u_ref = store.users.iter().find(|u| u.id == uid).unwrap();
-        summarize_user(u_ref, &store)
+        summarize_user(&user, &store)
     };
     state.save().await;
     Ok(Json(summary))
@@ -404,6 +403,7 @@ async fn admin_patch_user(
             store.users[idx].status = status;
         }
         store.users[idx].updated_at = Utc::now();
+        let updated_user = store.users[idx].clone();
         AppState::record_audit(
             &mut store,
             Some(&ctx.user),
@@ -412,8 +412,7 @@ async fn admin_patch_user(
             Some(id.to_string()),
             serde_json::json!({}),
         );
-        let u_ref = store.users.iter().find(|u| u.id == id).unwrap();
-        summarize_user(u_ref, &store)
+        summarize_user(&updated_user, &store)
     };
     state.save().await;
     Ok(Json(summary))
@@ -432,6 +431,7 @@ async fn admin_delete_user(
         let mut store = state.store.write().await;
         store.users.retain(|u| u.id != id);
         store.sessions.retain(|s| s.user_id != id);
+        store.search_history.retain(|s| s.user_id != id);
     }
     state.save().await;
     Ok(StatusCode::NO_CONTENT)

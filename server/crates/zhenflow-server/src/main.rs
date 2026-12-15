@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 use std::sync::Arc;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
