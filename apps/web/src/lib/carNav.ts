@@ -4,6 +4,7 @@ import type {
   MediaItemsResponse,
   MediaSourceDto,
   PlayableItemDto,
+  WatchHistoryEntry,
 } from '../types/api';
 
 export type CarQuarkBadgeState =
@@ -15,7 +16,6 @@ export type CarQuarkBadgeState =
  * Resolves the visible episode list and initial active playable item for both
  * movies (whose items live in `itemsResp.specials` with `season_number = 0`)
  * and multi-season TV series (whose items live in `itemsResp.seasons`).
- * Guarantees movies with a `default_item_id` or `continue_state` never render an empty/disabled state.
  */
 export function resolveCarDetailEpisodes(
   detail: MediaDetail | null,
@@ -100,24 +100,109 @@ export function resolveCarDetailEpisodes(
 
 /**
  * Computes the top-bar Quark status chip copy and visual state based on bound channels.
- * - Neither active -> urgent amber breathing reminder ("绑定夸克")
- * - Only one channel active -> gentle hint encouraging dual-channel synergy
- * - Both quark_tv + quark_web active -> calm emerald/cyan ready badge ("夸克直连已开启")
  */
 export function computeCarQuarkBadge(accounts: CloudAccountSummary[]): CarQuarkBadgeState {
   const hasTv = accounts.some((a) => a.provider_type === 'quark_tv' && a.auth_status === 'active');
   const hasWeb = accounts.some((a) => a.provider_type === 'quark_web' && a.auth_status === 'active');
 
   if (hasTv && hasWeb) {
-    return { tone: 'ready', label: '夸克直连已开启', hasTv: true, hasWeb: true };
+    return { tone: 'ready', label: '夸克已连接', hasTv: true, hasWeb: true };
   }
-  if (hasTv) {
-    return { tone: 'partial', label: '直连已开 · 可补网盘', hasTv: true, hasWeb: false };
-  }
-  if (hasWeb) {
-    return { tone: 'partial', label: '网盘已绑 · 可开直连', hasTv: false, hasWeb: true };
+  if (hasTv || hasWeb) {
+    return { tone: 'partial', label: '补全夸克授权', hasTv, hasWeb };
   }
   return { tone: 'pulse', label: '绑定夸克', hasTv: false, hasWeb: false };
+}
+
+/**
+ * Deduplicates watch history entries per `media_id`, keeping strictly the entry with
+ * the greatest `watched_at` timestamp (descending order by `watched_at`).
+ */
+export function dedupeWatchHistory<T extends Pick<WatchHistoryEntry, 'media_id' | 'watched_at'>>(
+  entries: readonly T[],
+): T[] {
+  const latestByMedia = new Map<string, { entry: T; ts: number }>();
+  for (const entry of entries) {
+    if (!entry.media_id) continue;
+    const ts = Date.parse(entry.watched_at || '') || 0;
+    const prev = latestByMedia.get(entry.media_id);
+    if (!prev || ts > prev.ts || (ts === prev.ts && entry.watched_at > prev.entry.watched_at)) {
+      latestByMedia.set(entry.media_id, { entry, ts });
+    }
+  }
+  return Array.from(latestByMedia.values())
+    .sort((a, b) => b.ts - a.ts || b.entry.watched_at.localeCompare(a.entry.watched_at))
+    .map((item) => item.entry);
+}
+
+export type CarSourceUiState =
+  | { kind: 'searching'; message: string }
+  | { kind: 'ready'; count: number }
+  | { kind: 'incompatible'; filteredOutCount: number; message: string }
+  | { kind: 'empty'; message: string };
+
+/**
+ * Deterministic source-discovery UI state machine:
+ * Never returns `'empty'` or `'incompatible'` while `isSearching === true`.
+ */
+export function computeCarSourceUiState(input: {
+  isSearching: boolean;
+  playableCount: number;
+  filteredOutCount: number;
+}): CarSourceUiState {
+  if (input.isSearching) {
+    return { kind: 'searching', message: '正在搜索可用片源…' };
+  }
+  if (input.playableCount > 0) {
+    return { kind: 'ready', count: input.playableCount };
+  }
+  if (input.filteredOutCount > 0) {
+    return {
+      kind: 'incompatible',
+      filteredOutCount: input.filteredOutCount,
+      message: `当前片源格式不兼容车机浏览器（已过滤 ${input.filteredOutCount} 条）`,
+    };
+  }
+  return { kind: 'empty', message: '暂无可用车机片源' };
+}
+
+export interface CarViewportMetrics {
+  topBarHeight: number;
+  stageHeight: number;
+  modalMaxHeight: number;
+  drawerWidth: number;
+  topBarMinContentWidth: number;
+  posterColumns: number;
+}
+
+/**
+ * Computes responsive layout bounds matching `car.css` breakpoints to verify zero-occlusion
+ * geometry across car head-unit resolutions (1024×600, 1280×720, 1920×720, 1440×900, 1920×1080).
+ */
+export function computeCarViewportMetrics(width: number, height: number): CarViewportMetrics {
+  const safeW = Math.max(320, Math.round(width));
+  const safeH = Math.max(320, Math.round(height));
+  const compactHeight = safeH <= 740;
+  const compactWidth = safeW <= 1280;
+
+  const topBarHeight = compactHeight || compactWidth ? 54 : 64;
+  const stageHeight = Math.max(0, safeH - topBarHeight);
+  const modalPad = compactHeight ? 24 : 32;
+  const modalMaxHeight = Math.max(240, safeH - modalPad);
+  const drawerWidth = Math.min(380, Math.round(safeW * 0.86));
+  const posterMinWidth = compactHeight || compactWidth ? 148 : 182;
+  const horizontalPad = compactWidth ? 32 : 48;
+  const posterColumns = Math.max(2, Math.floor((safeW - horizontalPad + 14) / (posterMinWidth + 14)));
+  const topBarMinContentWidth = compactWidth ? 720 : 820;
+
+  return {
+    topBarHeight,
+    stageHeight,
+    modalMaxHeight,
+    drawerWidth,
+    topBarMinContentWidth,
+    posterColumns,
+  };
 }
 
 export type ArrowDirection = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
@@ -137,14 +222,10 @@ export interface SpatialMoveResult {
 }
 
 /**
- * Pure spatial navigation state transition modeled after tv.nspojie.com/car's
- * D-pad / steering-wheel focus controller:
- * - Left rail: Up/Down moves along rail (Up at index 0 jumps to top status bar); Right enters first page group.
- * - Top status bar: Left/Right moves across chips; Down enters first page group.
- * - Page row/grid groups:
- *   - Left at column 0 returns to left rail (when rail exists, i.e., not inside a modal focus trap).
- *   - Up/Down moves by `columns` (for grid) or jumps between stacked page groups.
- *   - Entering a group with `preferredEntryIndex` (e.g. currently playing episode) lands directly on it.
+ * Pure D-pad / steering-wheel spatial navigation state transition:
+ * - Top nav/status bar: Left/Right moves across items; Down enters first page group.
+ * - Optional left rail: Up/Down moves along rail; Right enters first page group.
+ * - Page row/grid groups: Up/Down traverses grid rows or stacked groups; Up from first group returns to status bar.
  */
 export function computeSpatialMove(
   groups: SpatialGroupDescriptor[],
@@ -161,7 +242,6 @@ export function computeSpatialMove(
 
   const clampIdx = (g: SpatialGroupDescriptor, idx: number) =>
     Math.max(0, Math.min(g.count - 1, idx));
-
   const entryIndexOf = (g: SpatialGroupDescriptor) =>
     g.preferredEntryIndex !== undefined ? clampIdx(g, g.preferredEntryIndex) : 0;
 
@@ -174,16 +254,11 @@ export function computeSpatialMove(
   const idx = clampIdx(current, currentIndex);
 
   if (current.zone === 'rail') {
-    if (direction === 'ArrowRight') {
-      if (pages.length > 0) {
-        return { groupId: pages[0].id, index: entryIndexOf(pages[0]) };
-      }
-      return { groupId: current.id, index: idx };
+    if (direction === 'ArrowRight' && pages.length > 0) {
+      return { groupId: pages[0].id, index: entryIndexOf(pages[0]) };
     }
     if (direction === 'ArrowUp') {
-      if (idx === 0 && status) {
-        return { groupId: status.id, index: 0 };
-      }
+      if (idx === 0 && status) return { groupId: status.id, index: 0 };
       return { groupId: current.id, index: Math.max(0, idx - 1) };
     }
     if (direction === 'ArrowDown') {
@@ -200,38 +275,24 @@ export function computeSpatialMove(
       return { groupId: current.id, index: Math.max(0, idx - 1) };
     }
     if (direction === 'ArrowDown') {
-      if (pages.length > 0) {
-        return { groupId: pages[0].id, index: entryIndexOf(pages[0]) };
-      }
-      if (rail) {
-        return { groupId: rail.id, index: entryIndexOf(rail) };
-      }
+      if (pages.length > 0) return { groupId: pages[0].id, index: entryIndexOf(pages[0]) };
+      if (rail) return { groupId: rail.id, index: entryIndexOf(rail) };
     }
     return { groupId: current.id, index: idx };
   }
 
-  // Page / modal group
   const pagePos = pages.findIndex((g) => g.id === current.id);
   const cols = current.type === 'grid' ? Math.max(1, current.columns ?? 1) : 1;
 
   if (direction === 'ArrowRight') {
-    if (idx < current.count - 1) {
-      return { groupId: current.id, index: idx + 1 };
-    }
-    return { groupId: current.id, index: idx };
+    return { groupId: current.id, index: Math.min(current.count - 1, idx + 1) };
   }
-
   if (direction === 'ArrowLeft') {
     const atRowStart = current.type === 'grid' ? idx % cols === 0 : idx === 0;
-    if (!atRowStart && idx > 0) {
-      return { groupId: current.id, index: idx - 1 };
-    }
-    if (atRowStart && rail) {
-      return { groupId: rail.id, index: entryIndexOf(rail) };
-    }
+    if (!atRowStart && idx > 0) return { groupId: current.id, index: idx - 1 };
+    if (atRowStart && rail) return { groupId: rail.id, index: entryIndexOf(rail) };
     return { groupId: current.id, index: Math.max(0, idx - 1) };
   }
-
   if (direction === 'ArrowDown') {
     if (current.type === 'grid' && idx + cols < current.count) {
       return { groupId: current.id, index: idx + cols };
@@ -242,7 +303,6 @@ export function computeSpatialMove(
     }
     return { groupId: current.id, index: idx };
   }
-
   if (direction === 'ArrowUp') {
     if (current.type === 'grid' && idx - cols >= 0) {
       return { groupId: current.id, index: idx - cols };
@@ -251,39 +311,24 @@ export function computeSpatialMove(
       const prevGroup = pages[pagePos - 1];
       return { groupId: prevGroup.id, index: entryIndexOf(prevGroup) };
     }
-    if (status) {
-      return { groupId: status.id, index: 0 };
-    }
-    return { groupId: current.id, index: idx };
+    if (status) return { groupId: status.id, index: 0 };
   }
-
   return { groupId: current.id, index: idx };
 }
 
-/**
- * Clamps a relative seek delta (e.g., ±15s) to `[0, duration]` safely even when duration is NaN/0.
- */
+/** Clamps a relative seek delta to `[0, duration]` safely even when duration is NaN/0. */
 export function clampCarSeekTime(currentTimeSec: number, deltaSec: number, durationSec: number): number {
   const safeCur = Number.isFinite(currentTimeSec) && currentTimeSec > 0 ? currentTimeSec : 0;
   const target = Math.max(0, safeCur + deltaSec);
-  if (Number.isFinite(durationSec) && durationSec > 0) {
-    return Math.min(durationSec, target);
-  }
-  return target;
+  return Number.isFinite(durationSec) && durationSec > 0 ? Math.min(durationSec, target) : target;
 }
 
-/**
- * Formats a compact clock string (`HH:MM`) for the car top status bar.
- */
+/** Formats a compact clock string (`HH:MM`) for the car top bar. */
 export function formatCarClock(date: Date): string {
-  const h = String(date.getHours()).padStart(2, '0');
-  const m = String(date.getMinutes()).padStart(2, '0');
-  return `${h}:${m}`;
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-/**
- * Formats seconds into `MM:SS` or `H:MM:SS` for playback progress & resume badges.
- */
+/** Formats seconds into `MM:SS` or `H:MM:SS` for playback progress & resume badges. */
 export function formatCarMediaTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
   const total = Math.floor(seconds);
@@ -294,9 +339,7 @@ export function formatCarMediaTime(seconds: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-/**
- * Builds a concise, glanceable label for a media source pill on car displays.
- */
+/** Builds a concise, glanceable label for a media source pill on car displays. */
 export function formatCarSourcePill(source: MediaSourceDto, index: number): {
   title: string;
   meta: string;
@@ -325,21 +368,15 @@ export function formatCarSourcePill(source: MediaSourceDto, index: number): {
   const title =
     source.source_tier === 'quark_premium'
       ? clean
-        ? clean.slice(0, 22)
+        ? clean.slice(0, 20)
         : `夸克线路 ${index + 1}`
       : clean
         ? clean.slice(0, 18)
-        : `稳定线路 ${index + 1}`;
+        : `标准线路 ${index + 1}`;
 
-  return {
-    title,
-    meta: parts.join(' · '),
-  };
+  return { title, meta: parts.join(' · ') };
 }
 
-/**
- * Measures the column count of a rendered CSS grid container by comparing top offsets.
- */
 export function measureGridColumns(elements: HTMLElement[]): number {
   if (elements.length < 2) return 1;
   const firstTop = elements[0].getBoundingClientRect().top;
@@ -351,14 +388,8 @@ export function measureGridColumns(elements: HTMLElement[]): number {
   return Math.max(1, cols);
 }
 
-/**
- * Collects live DOM focus groups within a car root container (or active modal overlay)
- * and executes a single D-pad / arrow-key move.
- */
-export function runCarDomArrowNavigation(
-  root: HTMLElement,
-  direction: ArrowDirection,
-): boolean {
+/** Collects live DOM focus groups within a car root (or active overlay) and moves focus once. */
+export function runCarDomArrowNavigation(root: HTMLElement, direction: ArrowDirection): boolean {
   const isVisibleFocusable = (el: HTMLElement) =>
     el.offsetParent !== null &&
     !(el as HTMLButtonElement).disabled &&
@@ -367,14 +398,12 @@ export function runCarDomArrowNavigation(
   const getGroupItems = (container: HTMLElement): HTMLElement[] =>
     Array.from(
       container.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), a[href], input:not([disabled]), video[tabindex="0"], [data-car-focusable="true"]',
+        'button:not([disabled]), a[href], input:not([disabled]), [data-car-focusable="true"]',
       ),
     ).filter(isVisibleFocusable);
 
-  // If a full-screen modal / player overlay is active, trap focus strictly inside it
-  const activeOverlay = root.querySelector<HTMLElement>('[data-car-overlay="true"]');
-  const scope = activeOverlay ?? root;
-
+  const overlays = root.querySelectorAll<HTMLElement>('[data-car-overlay="true"]');
+  const scope = overlays.length > 0 ? overlays[overlays.length - 1] : root;
   const containers = Array.from(scope.querySelectorAll<HTMLElement>('[data-car-group]')).filter(
     (c) => c.offsetParent !== null,
   );
@@ -428,8 +457,7 @@ export function runCarDomArrowNavigation(
   const next = computeSpatialMove(descriptors, currentGroupId, currentIndex, direction);
   if (!next) return false;
 
-  const targetList = itemMap.get(next.groupId);
-  const target = targetList?.[next.index];
+  const target = itemMap.get(next.groupId)?.[next.index];
   if (!target) return false;
 
   target.focus({ preventScroll: true });
@@ -441,8 +469,6 @@ export interface CarDiagnosticReport {
   viewport: string;
   dpr: number;
   aspectRatio: string;
-  pointerCoarse: boolean;
-  maxTouchPoints: number;
   fullscreenSupported: boolean;
   wakeLockSupported: boolean;
   mediaSessionSupported: boolean;
@@ -459,16 +485,16 @@ export function collectCarDiagnostics(): CarDiagnosticReport {
   const w = typeof window !== 'undefined' ? window.innerWidth : 0;
   const h = typeof window !== 'undefined' ? window.innerHeight : 0;
   const dpr = typeof window !== 'undefined' ? Number((window.devicePixelRatio || 1).toFixed(2)) : 1;
-  const ratio = h > 0 ? `${(w / h).toFixed(2)} : 1` : '—';
-
   const probe = typeof document !== 'undefined' ? document.createElement('video') : null;
   const canPlay = (mime: string) => Boolean(probe && probe.canPlayType(mime));
 
-  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & {
-    connection?: { effectiveType?: string; downlink?: number; rtt?: number };
-    wakeLock?: unknown;
-  }) : undefined;
-
+  const nav =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & {
+          connection?: { effectiveType?: string; downlink?: number; rtt?: number };
+          wakeLock?: unknown;
+        })
+      : undefined;
   const conn = nav?.connection;
   let networkLabel = typeof navigator !== 'undefined' && navigator.onLine ? '在线' : '离线';
   if (conn?.effectiveType) {
@@ -478,19 +504,15 @@ export function collectCarDiagnostics(): CarDiagnosticReport {
     networkLabel = parts.join(' · ');
   }
 
-  const docEl = typeof document !== 'undefined'
-    ? (document.documentElement as HTMLElement & { webkitRequestFullscreen?: unknown })
-    : null;
+  const docEl =
+    typeof document !== 'undefined'
+      ? (document.documentElement as HTMLElement & { webkitRequestFullscreen?: unknown })
+      : null;
 
   return {
     viewport: `${w} × ${h}`,
     dpr,
-    aspectRatio: ratio,
-    pointerCoarse:
-      typeof window !== 'undefined'
-        ? Boolean(window.matchMedia?.('(pointer: coarse)').matches)
-        : false,
-    maxTouchPoints: typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0,
+    aspectRatio: h > 0 ? `${(w / h).toFixed(2)} : 1` : '—',
     fullscreenSupported: Boolean(docEl?.requestFullscreen || docEl?.webkitRequestFullscreen),
     wakeLockSupported: Boolean(nav?.wakeLock),
     mediaSessionSupported: Boolean(nav && 'mediaSession' in nav),

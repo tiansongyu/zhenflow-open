@@ -2,6 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { collectCarDiagnostics, type CarDiagnosticReport } from '../../lib/carNav';
+import {
+  isValidChinaPhone,
+  isValidOtpCode,
+  normalizeChinaPhone,
+  normalizeOtpCode,
+} from '../../lib/phoneAuth';
 import { useAuth } from '../../contexts/AuthContext';
 import type { QuarkProviderType, QuarkQrStartResponse } from '../../types/api';
 
@@ -12,9 +18,72 @@ function svgToDataUri(svgText: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalized)}`;
 }
 
-/* ==========================================================================
-   1. 车机内登录面板（贴左，登录完留在车机版）
-   ========================================================================== */
+/** Shared non-clipping modal shell (fixed header + scrollable body, safe on 1024x600). */
+function CarModalShell({
+  title,
+  subtitle,
+  wide,
+  headerExtra,
+  bodyGroup,
+  bodyGroupType = 'row',
+  onClose,
+  asForm,
+  onSubmit,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  wide?: boolean;
+  headerExtra?: React.ReactNode;
+  bodyGroup: string;
+  bodyGroupType?: 'row' | 'grid';
+  onClose: () => void;
+  asForm?: boolean;
+  onSubmit?: (e: React.FormEvent) => void;
+  children: React.ReactNode;
+}) {
+  const content = (
+    <>
+      <div className="zf-car-modal-head">
+        <div>
+          <h2>{title}</h2>
+          {subtitle && <p className="zf-car-modal-sub">{subtitle}</p>}
+        </div>
+        <div className="zf-car-row-inline">
+          {headerExtra}
+          <button type="button" className="zf-car-icon-btn" aria-label="关闭" onClick={onClose}>
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+      </div>
+      <div className="zf-car-modal-body" data-car-group={bodyGroup} data-car-group-type={bodyGroupType}>
+        {children}
+      </div>
+    </>
+  );
+
+  return (
+    <div
+      className="zf-car-overlay"
+      data-car-overlay="true"
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      {asForm ? (
+        <form className={`zf-car-modal-card${wide ? ' wide' : ''}`} onSubmit={onSubmit}>
+          {content}
+        </form>
+      ) : (
+        <div className={`zf-car-modal-card${wide ? ' wide' : ''}`}>{content}</div>
+      )}
+    </div>
+  );
+}
+
+/* 1. Optional Account Sign-In Modal (Phone SMS OTP + Username/Password) */
 export function CarLoginOverlay({
   open,
   onClose,
@@ -24,30 +93,86 @@ export function CarLoginOverlay({
   onClose: () => void;
   onSuccess: () => void;
 }) {
-  const { login } = useAuth();
+  const { login, loginWithSms } = useAuth();
+  const [smsEnabled, setSmsEnabled] = useState(true);
+  const [mode, setMode] = useState<'sms' | 'password'>('sms');
+  const [phone, setPhone] = useState('');
+  const [smsCode, setSmsCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [sendingCode, setSendingCode] = useState(false);
+  const [sentHint, setSentHint] = useState<string | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const userInputRef = useRef<HTMLInputElement>(null);
+  const primaryRef = useRef<HTMLInputElement>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (open) {
-      setError(null);
-      window.setTimeout(() => userInputRef.current?.focus(), 60);
-    }
+    if (!open) return;
+    let active = true;
+    setError(null);
+    setSentHint(null);
+    api.getAuthMethods().then((res) => {
+      if (!active) return;
+      setSmsEnabled(res.sms_enabled);
+      if (!res.sms_enabled) setMode('password');
+    }).catch(() => {});
+    const t = window.setTimeout(() => primaryRef.current?.focus(), 60);
+    return () => {
+      active = false;
+      window.clearTimeout(t);
+    };
   }, [open]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = window.setInterval(() => setCooldown((c) => (c <= 1 ? 0 : c - 1)), 1000);
+    return () => window.clearInterval(t);
+  }, [cooldown]);
 
   if (!open) return null;
 
+  const handleSendCode = async () => {
+    setError(null);
+    const normalized = normalizeChinaPhone(phone);
+    if (!normalized) return setError('请输入正确的 11 位手机号');
+    setSendingCode(true);
+    try {
+      const res = await api.sendSmsCode(normalized);
+      setCooldown(Math.max(30, res.cooldown_secs || 60));
+      setSentHint(`验证码已发送至 ${res.masked_phone}`);
+      window.setTimeout(() => codeRef.current?.focus(), 60);
+    } catch (err) {
+      setSentHint(null);
+      setError(err instanceof ApiError ? err.message : '发送验证码失败，请稍后重试');
+    } finally {
+      setSendingCode(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username.trim() || !password) {
-      setError('请输入用户名和密码');
+    setError(null);
+    if (mode === 'sms') {
+      const normalized = normalizeChinaPhone(phone);
+      if (!normalized) return setError('请输入正确的 11 位手机号');
+      if (!isValidOtpCode(smsCode)) return setError('请输入 6 位数字验证码');
+      setSubmitting(true);
+      try {
+        await loginWithSms(normalized, smsCode.trim());
+        setSmsCode('');
+        onSuccess();
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : '验证码错误或已过期');
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
+
+    if (!username.trim() || !password) return setError('请输入用户名和密码');
     setSubmitting(true);
-    setError(null);
     try {
       await login(username.trim(), password);
       setPassword('');
@@ -60,71 +185,113 @@ export function CarLoginOverlay({
   };
 
   return (
-    <div className="zf-car-overlay" data-car-overlay="true" role="dialog" aria-modal="true">
-      <form
-        className="zf-car-modal-card"
-        data-car-group="car-login"
-        data-car-group-type="row"
-        onSubmit={handleSubmit}
-      >
-        <h2>登录 ZhenFlow</h2>
-        <p style={{ margin: 0, color: 'var(--car-text-2)', fontSize: 'var(--car-fs-sm)' }}>
-          使用同一账号登录，片单、播放历史与偏好设置自动全端同步
-        </p>
-
-        <label className="zf-car-field-lbl" htmlFor="zfCarLoginUser">
-          用户名
-        </label>
-        <input
-          ref={userInputRef}
-          id="zfCarLoginUser"
-          className="zf-car-input"
-          type="text"
-          autoComplete="username"
-          spellCheck={false}
-          enterKeyHint="next"
-          placeholder="输入用户名"
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-        />
-
-        <label className="zf-car-field-lbl" htmlFor="zfCarLoginPass">
-          密码
-        </label>
-        <input
-          id="zfCarLoginPass"
-          className="zf-car-input"
-          type="password"
-          autoComplete="current-password"
-          enterKeyHint="go"
-          placeholder="输入密码"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-
-        {error && (
-          <div style={{ color: 'var(--car-danger)', fontWeight: 700, fontSize: 'var(--car-fs-sm)' }}>
-            {error}
-          </div>
-        )}
-
-        <div className="zf-car-modal-actions">
-          <button type="submit" className="zf-car-btn primary" disabled={submitting}>
-            {submitting ? <Loader2 className="h-6 w-6 animate-spin" /> : null}
-            {submitting ? '登录中…' : '立即登录'}
+    <CarModalShell
+      title="登录账号"
+      subtitle="登录后可保留观看历史、收藏与夸克高清线路"
+      bodyGroup="car-login"
+      onClose={onClose}
+      asForm
+      onSubmit={handleSubmit}
+    >
+      {smsEnabled && (
+        <div className="zf-car-seg-tabs">
+          <button
+            type="button"
+            className={`zf-car-seg-tab${mode === 'sms' ? ' on' : ''}`}
+            onClick={() => { setMode('sms'); setError(null); }}
+          >
+            手机验证码
           </button>
-          <button type="button" className="zf-car-btn" onClick={onClose}>
-            返回
+          <button
+            type="button"
+            className={`zf-car-seg-tab${mode === 'password' ? ' on' : ''}`}
+            onClick={() => { setMode('password'); setError(null); }}
+          >
+            密码登录
           </button>
         </div>
-      </form>
-    </div>
+      )}
+
+      {mode === 'sms' ? (
+        <>
+          <label className="zf-car-field-lbl" htmlFor="zfCarPhone">手机号</label>
+          <div className="zf-car-row-inline">
+            <input
+              ref={primaryRef}
+              id="zfCarPhone"
+              className="zf-car-input"
+              type="tel"
+              inputMode="numeric"
+              autoComplete="tel"
+              placeholder="输入 11 位手机号"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+            />
+            <button
+              type="button"
+              className="zf-car-btn"
+              disabled={sendingCode || cooldown > 0 || !isValidChinaPhone(phone)}
+              onClick={() => void handleSendCode()}
+            >
+              {sendingCode ? '发送中…' : cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+            </button>
+          </div>
+          {sentHint && <div className="zf-car-hint-ok">{sentHint}</div>}
+
+          <label className="zf-car-field-lbl" htmlFor="zfCarSmsCode">短信验证码</label>
+          <input
+            ref={codeRef}
+            id="zfCarSmsCode"
+            className="zf-car-input"
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            placeholder="输入 6 位验证码"
+            value={smsCode}
+            onChange={(e) => setSmsCode(normalizeOtpCode(e.target.value))}
+          />
+        </>
+      ) : (
+        <>
+          <label className="zf-car-field-lbl" htmlFor="zfCarUser">用户名</label>
+          <input
+            ref={primaryRef}
+            id="zfCarUser"
+            className="zf-car-input"
+            type="text"
+            autoComplete="username"
+            spellCheck={false}
+            placeholder="输入用户名"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+          <label className="zf-car-field-lbl" htmlFor="zfCarPass">密码</label>
+          <input
+            id="zfCarPass"
+            className="zf-car-input"
+            type="password"
+            autoComplete="current-password"
+            placeholder="输入密码"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </>
+      )}
+
+      {error && <div className="zf-car-hint-err">{error}</div>}
+
+      <div className="zf-car-row-inline" style={{ paddingTop: 4 }}>
+        <button type="submit" className="zf-car-btn primary" disabled={submitting}>
+          {submitting && <Loader2 className="h-5 w-5 animate-spin" />}
+          <span>{submitting ? '登录中…' : '登录'}</span>
+        </button>
+        <button type="button" className="zf-car-btn" onClick={onClose}>先逛逛</button>
+      </div>
+    </CarModalShell>
   );
 }
 
-/* ==========================================================================
-   2. 车机双大码并排扫码绑定夸克（60~80cm 车内清晰可扫）
-   ========================================================================== */
+/* 2. Quark QR Binding Modal */
 interface QrSlotState {
   session: QuarkQrStartResponse | null;
   statusText: string;
@@ -132,102 +299,67 @@ interface QrSlotState {
   bound: boolean;
 }
 
-export function CarQuarkBindOverlay({
-  open,
-  onClose,
-}: {
-  open: boolean;
-  onClose: () => void;
-}) {
+export function CarQuarkBindOverlay({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { cloudAccounts, refreshMe } = useAuth();
-
   const hasTv = cloudAccounts.some((a) => a.provider_type === 'quark_tv' && a.auth_status === 'active');
   const hasWeb = cloudAccounts.some((a) => a.provider_type === 'quark_web' && a.auth_status === 'active');
 
-  const [tvSlot, setTvSlot] = useState<QrSlotState>({
-    session: null,
-    statusText: '准备生成直连码…',
-    loading: false,
-    bound: hasTv,
+  const [slots, setSlots] = useState<Record<QuarkProviderType, QrSlotState>>({
+    quark_tv: { session: null, statusText: '准备生成二维码…', loading: false, bound: hasTv },
+    quark_web: { session: null, statusText: '准备生成二维码…', loading: false, bound: hasWeb },
   });
-  const [webSlot, setWebSlot] = useState<QrSlotState>({
-    session: null,
-    statusText: '准备生成网盘码…',
-    loading: false,
-    bound: hasWeb,
-  });
-
-  const tvPollRef = useRef<number | null>(null);
-  const webPollRef = useRef<number | null>(null);
+  const pollsRef = useRef<Partial<Record<QuarkProviderType, number>>>({});
 
   const stopPolls = useCallback(() => {
-    if (tvPollRef.current) {
-      window.clearInterval(tvPollRef.current);
-      tvPollRef.current = null;
-    }
-    if (webPollRef.current) {
-      window.clearInterval(webPollRef.current);
-      webPollRef.current = null;
+    for (const key of ['quark_tv', 'quark_web'] as const) {
+      if (pollsRef.current[key]) {
+        window.clearInterval(pollsRef.current[key]);
+        delete pollsRef.current[key];
+      }
     }
   }, []);
 
   const startQrFor = useCallback(
     async (provider: QuarkProviderType) => {
-      const setSlot = provider === 'quark_tv' ? setTvSlot : setWebSlot;
-      const pollRef = provider === 'quark_tv' ? tvPollRef : webPollRef;
-      if (pollRef.current) {
-        window.clearInterval(pollRef.current);
-        pollRef.current = null;
+      if (pollsRef.current[provider]) {
+        window.clearInterval(pollsRef.current[provider]);
+        delete pollsRef.current[provider];
       }
-
-      setSlot((prev) => ({
+      setSlots((prev) => ({
         ...prev,
-        loading: true,
-        statusText: '正在向夸克请求二维码…',
+        [provider]: { ...prev[provider], loading: true, statusText: '正在获取二维码…' },
       }));
-
       try {
         const res = await api.startQuarkQr(provider);
-        setSlot({
-          session: res,
-          loading: false,
-          bound: false,
-          statusText: '请打开夸克 App 扫一扫确认',
-        });
-
-        pollRef.current = window.setInterval(async () => {
+        setSlots((prev) => ({
+          ...prev,
+          [provider]: { session: res, loading: false, bound: false, statusText: '打开夸克 App 扫一扫确认' },
+        }));
+        pollsRef.current[provider] = window.setInterval(async () => {
           try {
             const poll = await api.pollQuarkQr(res.session_id);
             if (poll.status === 'scanned') {
-              setSlot((prev) => ({ ...prev, statusText: '已扫码，请在手机上点确认…' }));
+              setSlots((prev) => ({ ...prev, [provider]: { ...prev[provider], statusText: '已扫码，请在手机确认…' } }));
             } else if (poll.status === 'confirmed') {
-              if (pollRef.current) {
-                window.clearInterval(pollRef.current);
-                pollRef.current = null;
-              }
-              setSlot({
-                session: null,
-                loading: false,
-                bound: true,
-                statusText: '✅ 已绑定并永久云端保活',
-              });
+              window.clearInterval(pollsRef.current[provider]);
+              delete pollsRef.current[provider];
+              setSlots((prev) => ({ ...prev, [provider]: { session: null, loading: false, bound: true, statusText: '已连接' } }));
               await refreshMe();
             } else if (poll.status === 'expired') {
-              if (pollRef.current) {
-                window.clearInterval(pollRef.current);
-                pollRef.current = null;
-              }
-              setSlot((prev) => ({ ...prev, statusText: '二维码已过期，请点下方刷新' }));
+              window.clearInterval(pollsRef.current[provider]);
+              delete pollsRef.current[provider];
+              setSlots((prev) => ({ ...prev, [provider]: { ...prev[provider], statusText: '二维码已过期，请刷新' } }));
             }
-          } catch {
-            // Keep polling across transient network blips
-          }
+          } catch { /* retry next tick */ }
         }, 2000);
       } catch (err) {
-        setSlot((prev) => ({
+        setSlots((prev) => ({
           ...prev,
-          loading: false,
-          statusText: err instanceof ApiError ? err.message : '生成二维码失败，请重试',
+          [provider]: {
+            ...prev[provider],
+            loading: false,
+            statusText: err instanceof ApiError ? err.message : '获取二维码失败',
+          },
         }));
       }
     },
@@ -235,123 +367,69 @@ export function CarQuarkBindOverlay({
   );
 
   useEffect(() => {
-    if (!open) {
-      stopPolls();
-      return;
-    }
-    setTvSlot((prev) => ({
-      ...prev,
-      bound: hasTv,
-      statusText: hasTv ? '✅ 高清 CDN 直连已开启' : prev.statusText,
-    }));
-    setWebSlot((prev) => ({
-      ...prev,
-      bound: hasWeb,
-      statusText: hasWeb ? '✅ 夸克网盘转存已绑定' : prev.statusText,
+    if (!open) return stopPolls();
+    setSlots((prev) => ({
+      quark_tv: { ...prev.quark_tv, bound: hasTv, statusText: hasTv ? '已授权高清播放' : prev.quark_tv.statusText },
+      quark_web: { ...prev.quark_web, bound: hasWeb, statusText: hasWeb ? '已授权网盘转存' : prev.quark_web.statusText },
     }));
     if (!hasTv) void startQrFor('quark_tv');
     if (!hasWeb) void startQrFor('quark_web');
-    return () => stopPolls();
+    return stopPolls;
   }, [open, hasTv, hasWeb, startQrFor, stopPolls]);
 
   if (!open) return null;
 
+  const items: Array<{ key: QuarkProviderType; title: string; alt: string }> = [
+    { key: 'quark_tv', title: '1. 高清播放授权', alt: '夸克高清播放二维码' },
+    { key: 'quark_web', title: '2. 网盘转存授权', alt: '夸克网盘二维码' },
+  ];
+
   return (
-    <div className="zf-car-overlay" data-car-overlay="true" role="dialog" aria-modal="true">
-      <div className="zf-car-modal-card wide" data-car-group="car-bind" data-car-group-type="grid">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ paddingRight: 16 }}>
-            <h2>绑定夸克 · 高清零中转直连</h2>
-            <p style={{ margin: '6px 0 0', color: 'var(--car-text-2)', fontSize: 'var(--car-fs-sm)' }}>
-              用同一个夸克账号依次扫描下方两张大码：左侧开启 QuarkTV CDN 直连播放，右侧支持自动转存分享资源。
-            </p>
-          </div>
-          <button type="button" className="zf-car-btn" onClick={onClose}>
-            <X className="h-6 w-6" />
-            返回
-          </button>
-        </div>
-
-        <div className="zf-car-qr-grid">
-          {/* ① QuarkTV 直连授权 */}
-          <section className="zf-car-qr-panel">
-            <h3>① 高清 CDN 直连授权（QuarkTV）</h3>
-            <div className="zf-car-qr-box">
-              {tvSlot.bound ? (
-                <div style={{ textAlign: 'center', color: '#059669' }}>
-                  <CheckCircle2 className="mx-auto h-16 w-16" />
-                  <div style={{ marginTop: 10, fontWeight: 800, fontSize: 20 }}>已开启直连</div>
-                </div>
-              ) : tvSlot.loading ? (
-                <Loader2 className="h-12 w-12 animate-spin text-slate-500" />
-              ) : tvSlot.session?.qr_svg ? (
-                <img src={svgToDataUri(tvSlot.session.qr_svg)} alt="QuarkTV 直连二维码" />
-              ) : (
-                <span style={{ fontSize: 16, fontWeight: 700, color: '#64748b' }}>点击下方生成</span>
-              )}
-            </div>
-            <div style={{ fontSize: 'var(--car-fs-sm)', color: 'var(--car-text-2)', textAlign: 'center' }}>
-              {tvSlot.statusText}
-            </div>
-            <button
-              type="button"
-              className="zf-car-btn"
-              onClick={() => void startQrFor('quark_tv')}
-              disabled={tvSlot.loading}
-            >
-              <RefreshCw className="h-5 w-5" />
-              {tvSlot.bound ? '重新扫码换绑' : '刷新直连码'}
-            </button>
-          </section>
-
-          {/* ② 夸克网盘网页转存 */}
-          <section className="zf-car-qr-panel">
-            <h3>② 夸克网盘登录（自动转存）</h3>
-            <div className="zf-car-qr-box">
-              {webSlot.bound ? (
-                <div style={{ textAlign: 'center', color: '#059669' }}>
-                  <CheckCircle2 className="mx-auto h-16 w-16" />
-                  <div style={{ marginTop: 10, fontWeight: 800, fontSize: 20 }}>已绑定网盘</div>
-                </div>
-              ) : webSlot.loading ? (
-                <Loader2 className="h-12 w-12 animate-spin text-slate-500" />
-              ) : webSlot.session?.qr_svg ? (
-                <img src={svgToDataUri(webSlot.session.qr_svg)} alt="夸克网盘二维码" />
-              ) : (
-                <span style={{ fontSize: 16, fontWeight: 700, color: '#64748b' }}>点击下方生成</span>
-              )}
-            </div>
-            <div style={{ fontSize: 'var(--car-fs-sm)', color: 'var(--car-text-2)', textAlign: 'center' }}>
-              {webSlot.statusText}
-            </div>
-            <button
-              type="button"
-              className="zf-car-btn"
-              onClick={() => void startQrFor('quark_web')}
-              disabled={webSlot.loading}
-            >
-              <RefreshCw className="h-5 w-5" />
-              {webSlot.bound ? '重新扫码换绑' : '刷新网盘码'}
-            </button>
-          </section>
-        </div>
+    <CarModalShell
+      title="连接夸克网盘"
+      subtitle="使用同一夸克账号扫描两张二维码即可开启高清片源"
+      wide
+      bodyGroup="car-bind"
+      bodyGroupType="grid"
+      onClose={onClose}
+    >
+      <div className="zf-car-qr-grid">
+        {items.map(({ key, title, alt }) => {
+          const slot = slots[key];
+          return (
+            <section key={key} className="zf-car-qr-panel">
+              <h3>{title}</h3>
+              <div className="zf-car-qr-box">
+                {slot.bound ? (
+                  <div className="zf-car-qr-done">
+                    <CheckCircle2 className="h-12 w-12" />
+                    <span>已连接</span>
+                  </div>
+                ) : slot.loading ? (
+                  <Loader2 className="h-10 w-10 animate-spin text-slate-500" />
+                ) : slot.session?.qr_svg ? (
+                  <img src={svgToDataUri(slot.session.qr_svg)} alt={alt} />
+                ) : (
+                  <span className="zf-car-qr-status">点击刷新</span>
+                )}
+              </div>
+              <div className="zf-car-qr-status">{slot.statusText}</div>
+              <button type="button" className="zf-car-btn compact" onClick={() => void startQrFor(key)} disabled={slot.loading}>
+                <RefreshCw className="h-4 w-4" />
+                <span>{slot.bound ? '重新扫码' : '刷新二维码'}</span>
+              </button>
+            </section>
+          );
+        })}
       </div>
-    </div>
+    </CarModalShell>
   );
 }
 
-/* ==========================================================================
-   3. 车机硬件与链路诊断面板
-   ========================================================================== */
-export function CarDiagOverlay({
-  open,
-  onClose,
-}: {
-  open: boolean;
-  onClose: () => void;
-}) {
+/* 3. Compact Car Environment Diagnostics Modal */
+export function CarDiagOverlay({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [report, setReport] = useState<CarDiagnosticReport | null>(null);
-  const [serverRtt, setServerRtt] = useState<string>('检测中…');
+  const [serverRtt, setServerRtt] = useState('检测中…');
 
   const runProbe = useCallback(async () => {
     setReport(collectCarDiagnostics());
@@ -372,76 +450,37 @@ export function CarDiagOverlay({
 
   if (!open || !report) return null;
 
+  const rows: Array<[string, string]> = [
+    ['屏幕分辨率', `${report.viewport} · ${report.dpr}x · ${report.aspectRatio}`],
+    ['服务延迟', serverRtt],
+    ['播放引擎', `原生 HLS: ${report.nativeHls ? '支持' : '否'} · MSE: ${report.mseSupported ? '支持' : '否'}`],
+    ['硬件解码', `H.264 ${report.h264Supported ? '✓' : '✗'} · HEVC ${report.hevcSupported ? '✓' : '✗'} · AV1 ${report.av1Supported ? '✓' : '✗'}`],
+    ['网络与媒体键', `${report.networkLabel} · MediaSession ${report.mediaSessionSupported ? '可用' : '不可用'}`],
+    ['全屏与防息屏', `全屏 ${report.fullscreenSupported ? '可用' : '受限'} · WakeLock ${report.wakeLockSupported ? '可用' : '不支持'}`],
+  ];
+
   return (
-    <div className="zf-car-overlay" data-car-overlay="true" role="dialog" aria-modal="true">
-      <div className="zf-car-modal-card wide" data-car-group="car-diag" data-car-group-type="row">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h2>车机环境诊断</h2>
-          <div className="zf-car-modal-actions" style={{ marginTop: 0 }}>
-            <button type="button" className="zf-car-btn" onClick={() => void runProbe()}>
-              <RefreshCw className="h-5 w-5" />
-              重新检测
-            </button>
-            <button type="button" className="zf-car-btn primary" onClick={onClose}>
-              关闭
-            </button>
+    <CarModalShell
+      title="车机环境检测"
+      wide
+      bodyGroup="car-diag"
+      onClose={onClose}
+      headerExtra={
+        <button type="button" className="zf-car-btn compact" onClick={() => void runProbe()}>
+          <RefreshCw className="h-4 w-4" />
+          <span>重测</span>
+        </button>
+      }
+    >
+      <dl className="zf-car-diag-grid">
+        {rows.map(([label, val]) => (
+          <div key={label} className="zf-car-diag-item">
+            <dt>{label}</dt>
+            <dd>{val}</dd>
           </div>
-        </div>
-
-        <dl className="zf-car-diag-grid" style={{ margin: 0 }}>
-          <div className="zf-car-diag-item">
-            <dt>视口尺寸 / 像素比 / 宽高比</dt>
-            <dd>
-              {report.viewport} · {report.dpr}x · {report.aspectRatio}
-            </dd>
-          </div>
-          <div className="zf-car-diag-item">
-            <dt>服务器接口延迟</dt>
-            <dd>{serverRtt}</dd>
-          </div>
-          <div className="zf-car-diag-item">
-            <dt>视频播放引擎支持</dt>
-            <dd>
-              HLS原生: {report.nativeHls ? '支持' : '否'} · MSE(hls.js):{' '}
-              {report.mseSupported ? '支持' : '否'}
-            </dd>
-          </div>
-          <div className="zf-car-diag-item">
-            <dt>硬解编码支持</dt>
-            <dd>
-              H.264: {report.h264Supported ? '✓' : '✗'} · HEVC: {report.hevcSupported ? '✓' : '✗'} ·
-              AV1: {report.av1Supported ? '✓' : '✗'}
-            </dd>
-          </div>
-          <div className="zf-car-diag-item">
-            <dt>触控与车机能力</dt>
-            <dd>
-              {report.pointerCoarse ? '粗指针触控' : '桌面指针'}（{report.maxTouchPoints}点）· 全屏
-              {report.fullscreenSupported ? '可用' : '受限'} · 防息屏
-              {report.wakeLockSupported ? '可用' : '不支持'}
-            </dd>
-          </div>
-          <div className="zf-car-diag-item">
-            <dt>网络与方向盘媒体键</dt>
-            <dd>
-              {report.networkLabel} · MediaSession {report.mediaSessionSupported ? '已接入' : '不支持'}
-            </dd>
-          </div>
-        </dl>
-
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: 14,
-            background: 'rgba(255,255,255,0.04)',
-            color: 'var(--car-muted)',
-            fontSize: 15,
-            wordBreak: 'break-all',
-          }}
-        >
-          UA: {report.userAgent}
-        </div>
-      </div>
-    </div>
+        ))}
+      </dl>
+      <div className="zf-car-ua-box">{report.userAgent}</div>
+    </CarModalShell>
   );
 }

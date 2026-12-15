@@ -1,1511 +1,289 @@
-/* ==========================================================================
-   ZhenFlow 车机影院版 (Car Edition)
-   兼容老旧车机 WebView（Chromium 68+）与现代浏览器（Chromium 130+）：
-   1. 全站 flex 容器使用 margin 间距（不依赖 Chrome 84+ 的 flex gap）
-   2. grid 容器同时声明 grid-gap + gap；全屏定位使用 top/right/bottom/left（不依赖 inset）
-   3. 海报容器使用经典 padding-top: 150%（不依赖 Chrome 88+ 的 aspect-ratio）
-   4. 操作重心压左，3:7 零黑边分屏播放器，双层全屏 + 3秒自动隐藏浮条
-   5. 顺滑触控滚动（-webkit-overflow-scrolling: touch）+ 三档响应式阶梯
-   ========================================================================== */
+/* ZhenFlow Car Cinema Mode (/car) — Zero occlusion across 1024x600..1920x1080 & 1920x720.
+   Legacy car WebView safe: no flex gap, no inset:, no aspect-ratio:, no clamp(). */
 
 .zf-car-app {
-  --car-bg: #121318;
-  --car-bg2: #181a22;
-  --car-panel: rgba(24, 26, 34, 0.84);
-  --car-panel-solid: #1b1e28;
-  --car-surface-1: rgba(255, 255, 255, 0.08);
-  --car-surface-2: rgba(255, 255, 255, 0.045);
-  --car-surface-hover: rgba(255, 255, 255, 0.14);
-  --car-line: rgba(255, 255, 255, 0.1);
+  --car-surface: rgba(24, 26, 34, 0.86);
+  --car-surface-solid: #161822;
+  --car-card-bg: rgba(255, 255, 255, 0.065);
+  --car-card-hover: rgba(255, 255, 255, 0.12);
+  --car-line: rgba(255, 255, 255, 0.11);
   --car-line-strong: rgba(255, 255, 255, 0.22);
-  --car-hair: rgba(255, 255, 255, 0.1);
-
   --car-text: #f5f7fb;
-  --car-text-2: #c8cedb;
-  --car-muted: #939aa9;
-
-  --car-accent: #4f7cff;
-  --car-accent-2: #769aff;
-  --car-accent-soft: rgba(79, 124, 255, 0.22);
-  --car-accent-grad: linear-gradient(135deg, #6e8efb, #3d6bff);
-
-  --car-amber: #f5c451;
-  --car-amber-ink: #1a1306;
-  --car-amber-soft: rgba(245, 196, 81, 0.16);
-  --car-amber-grad: linear-gradient(135deg, #f9d572, #e6a82e);
-
+  --car-text-2: #c5cbd8;
+  --car-muted: #8b93a4;
+  --car-accent: #5e84ff;
+  --car-accent-grad: linear-gradient(135deg, #6e8efb, #446dff);
+  --car-accent-soft: rgba(94, 132, 255, 0.22);
+  --car-amber: #f5b942;
+  --car-amber-soft: rgba(245, 185, 66, 0.18);
   --car-teal: #34d399;
   --car-teal-soft: rgba(52, 211, 153, 0.16);
-  --car-teal-grad: linear-gradient(135deg, #4ade80, #10b981);
+  --car-danger: #ff6266;
+  --car-top-h: 64px;
+  --car-pad-x: 24px;
+  --car-pad-y: 18px;
+  --car-poster-row-w: 196px;
+  --car-poster-min: 182px;
+  --car-pill-h: 44px;
+  --car-btn-h: 48px;
+  --car-overlay-pad: 16px 20px;
+  --car-modal-max-h: calc(100vh - 32px);
 
-  --car-ok: #30d158;
-  --car-danger: #ff5a5f;
-
-  --car-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.11);
-  --car-glow-accent: 0 10px 28px rgba(79, 124, 255, 0.4);
-  --car-glow-teal: 0 10px 26px rgba(52, 211, 153, 0.3);
-  --car-glass-blur: blur(22px) saturate(145%);
-
-  /* 超宽车机屏（如 2092×820）主尺寸阶梯 */
-  --car-top-h: 76px;
-  --car-rail-w: 236px;
-  --car-pad: 22px;
-  --car-poster-row-w: 258px;
-  --car-poster-w: 212px;
-  --car-row-h: 54px;
-  --car-field-h: 68px;
-
-  --car-r-xl: 22px;
-  --car-r-lg: 16px;
-  --car-r-md: 13px;
-
-  --car-fs-xl: 34px;
-  --car-fs-lg: 25px;
-  --car-fs-md: 21px;
-  --car-fs-sm: 18px;
-  --car-fs-xs: 16px;
-  --car-fs-nav: 26px;
-  --car-fs-btn: 23px;
-  --car-fs-clock: 34px;
-
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  color: var(--car-text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-    "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", system-ui, sans-serif;
-  font-size: var(--car-fs-md);
-  background:
-    radial-gradient(ellipse 52% 46% at 12% 0%, rgba(110, 142, 251, 0.13), transparent 64%),
-    radial-gradient(ellipse 44% 40% at 92% 4%, rgba(52, 211, 153, 0.065), transparent 64%),
-    linear-gradient(180deg, #181a22 0%, #121318 48%, #0a0b0f 100%);
-  -webkit-font-smoothing: antialiased;
-  user-select: none;
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 40;
+  display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden;
+  color: var(--car-text); font-size: 16px; -webkit-font-smoothing: antialiased; user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "MiSans", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  background: radial-gradient(ellipse 50% 42% at 15% 0%, rgba(110, 142, 251, 0.12), transparent 65%), linear-gradient(180deg, #12141c 0%, #0b0c10 55%, #07080b 100%);
 }
+.zf-car-app *, .zf-car-app *::before, .zf-car-app *::after { box-sizing: border-box; scrollbar-width: none; }
+.zf-car-app *::-webkit-scrollbar { display: none; }
+.zf-car-app button, .zf-car-app input { font-family: inherit; -webkit-tap-highlight-color: transparent; transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, transform 0.12s ease; }
+.zf-car-app button:active:not(:disabled) { transform: scale(0.97); }
+.zf-car-app button:disabled { opacity: 0.45; cursor: default; }
+.zf-car-app :focus-visible, .zf-car-app.zf-car-kbd :focus { outline: 3px solid #7d9eff; outline-offset: 2px; }
 
-.zf-car-app *,
-.zf-car-app *::before,
-.zf-car-app *::after {
-  box-sizing: border-box;
-  scrollbar-width: none;
-}
-.zf-car-app *::-webkit-scrollbar {
-  display: none;
-}
+/* Shared Layout Helpers (flex sibling margins, zero flex gap) */
+.zf-car-row-inline { display: flex; align-items: center; }
+.zf-car-row-inline > * + * { margin-left: 8px; }
+.zf-car-stack { display: flex; flex-direction: column; }
+.zf-car-stack > * + * { margin-top: 14px; }
+.zf-car-stack-sm { display: flex; flex-direction: column; }
+.zf-car-stack-sm > * + * { margin-top: 8px; }
+.zf-car-wrap-row { display: flex; flex-wrap: wrap; align-items: center; margin: -4px; }
+.zf-car-wrap-row > * { margin: 4px; }
 
-.zf-car-app button,
-.zf-car-app input,
-.zf-car-app a {
-  -webkit-tap-highlight-color: transparent;
-  font-family: inherit;
+/* 1. Top Navigation Bar */
+.zf-car-topbar {
+  flex: 0 0 var(--car-top-h); height: var(--car-top-h); min-height: var(--car-top-h);
+  display: flex; align-items: center; justify-content: space-between; padding: 0 var(--car-pad-x);
+  background: rgba(14, 16, 22, 0.88); backdrop-filter: blur(22px) saturate(140%); -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border-bottom: 1px solid var(--car-line); z-index: 20; overflow: hidden;
 }
-
-.zf-car-app button,
-.zf-car-app input {
-  transition:
-    background-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.18s ease;
+.zf-car-topbar-left, .zf-car-topbar-right, .zf-car-nav-tabs { display: flex; align-items: center; min-width: 0; }
+.zf-car-topbar-left { flex: 1 1 auto; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.zf-car-topbar-right { flex: 0 0 auto; margin-left: 12px; }
+.zf-car-topbar-right > * + * { margin-left: 8px; }
+.zf-car-clock { font-size: 21px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin-right: 16px; flex-shrink: 0; }
+.zf-car-nav-tabs > * + * { margin-left: 6px; }
+.zf-car-nav-pill {
+  display: inline-flex; align-items: center; height: 40px; padding: 0 15px; border-radius: 999px;
+  border: 1px solid transparent; background: transparent; color: var(--car-text-2);
+  font-size: 16px; font-weight: 700; white-space: nowrap; cursor: pointer; flex-shrink: 0;
 }
-
-.zf-car-app button:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.zf-car-app button:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-/* 清晰锐利的车机焦点环（不依赖 hover） */
-.zf-car-app :focus-visible,
-.zf-car-app.zf-car-kbd :focus {
-  outline: 4px solid var(--car-accent-2);
-  outline-offset: 3px;
-}
-
-/* ==========================================================================
-   1. 顶部状态条（全部操作项挤在左侧，margin 间距兼容所有车机浏览器）
-   ========================================================================== */
-.zf-car-statusbar {
-  flex: 0 0 var(--car-top-h);
-  height: var(--car-top-h);
-  min-height: var(--car-top-h);
-  display: flex;
-  align-items: center;
-  padding: 0 22px;
-  background: rgba(18, 20, 28, 0.86);
-  backdrop-filter: var(--car-glass-blur);
-  -webkit-backdrop-filter: var(--car-glass-blur);
-  border-bottom: 1px solid var(--car-hair);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
-  z-index: 10;
-  overflow: hidden;
-}
-
-.zf-car-statusbar > * + * {
-  margin-left: 16px;
-}
-
-.zf-car-clock {
-  font-size: var(--car-fs-clock);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-  color: var(--car-text);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.zf-car-stat {
-  display: inline-flex;
-  align-items: center;
-  font-size: 19px;
-  font-weight: 500;
-  color: var(--car-text-2);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.zf-car-stat > * + * {
-  margin-left: 8px;
-}
-
-.zf-car-stat-user {
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--car-text);
-  font-weight: 600;
-}
-
-.zf-car-led {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--car-ok);
-  box-shadow: 0 0 10px rgba(48, 209, 88, 0.8);
-  flex-shrink: 0;
-}
-.zf-car-led.off {
-  background: var(--car-danger);
-  box-shadow: 0 0 10px rgba(255, 90, 95, 0.8);
-}
-
-.zf-car-topbar-actions {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: 2px 0;
-}
-
-.zf-car-topbar-actions > * + * {
-  margin-left: 10px;
-}
-
+.zf-car-nav-pill svg, .zf-car-chip svg { margin-right: 6px; flex-shrink: 0; }
+.zf-car-nav-pill.on { background: #fff; color: #0b0c10; }
 .zf-car-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 46px;
-  padding: 0 16px;
-  border-radius: 999px;
-  border: 1px solid var(--car-line-strong);
-  background: var(--car-surface-1);
-  box-shadow: var(--car-sheen);
-  color: var(--car-text);
-  font-size: 18px;
-  font-weight: 650;
-  white-space: nowrap;
-  cursor: pointer;
-  flex-shrink: 0;
+  display: inline-flex; align-items: center; height: 38px; padding: 0 13px; border-radius: 999px;
+  border: 1px solid var(--car-line-strong); background: var(--car-card-bg); color: var(--car-text);
+  font-size: 14px; font-weight: 650; white-space: nowrap; cursor: pointer; flex-shrink: 0;
 }
-
-.zf-car-chip svg {
-  margin-right: 7px;
-  flex-shrink: 0;
-}
-
-.zf-car-chip.primary {
-  background: var(--car-accent-grad);
-  border-color: rgba(255, 255, 255, 0.25);
-  box-shadow: var(--car-glow-accent);
-  color: #fff;
-}
-
-.zf-car-chip.qk-pulse {
-  background: var(--car-amber-grad);
-  border-color: rgba(255, 255, 255, 0.35);
-  color: var(--car-amber-ink);
-  animation: zf-car-pulse 2.2s ease-in-out infinite;
-}
-
-.zf-car-chip.qk-partial {
-  background: var(--car-amber-soft);
-  border-color: rgba(245, 196, 81, 0.45);
-  color: #fde68a;
-}
-
-.zf-car-chip.qk-ready {
-  background: var(--car-teal-soft);
-  border-color: rgba(52, 211, 153, 0.45);
-  color: #a7f3d0;
-}
-
-@keyframes zf-car-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.86; transform: scale(1.025); }
-}
-
+.zf-car-chip.primary { background: var(--car-accent-grad); border-color: rgba(255, 255, 255, 0.22); color: #fff; }
+.zf-car-chip.qk-pulse { background: var(--car-amber); border-color: rgba(255, 255, 255, 0.3); color: #181205; }
+.zf-car-chip.qk-partial { background: var(--car-amber-soft); border-color: rgba(245, 185, 66, 0.5); color: #fde68a; }
+.zf-car-chip.qk-ready { background: var(--car-teal-soft); border-color: rgba(52, 211, 153, 0.45); color: #a7f3d0; }
 .zf-car-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  border: 1px solid var(--car-line-strong);
-  background: var(--car-surface-1);
-  box-shadow: var(--car-sheen);
-  color: var(--car-text-2);
-  cursor: pointer;
-  flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid var(--car-line-strong); background: var(--car-card-bg); color: var(--car-text-2); cursor: pointer; flex-shrink: 0;
 }
 
-.zf-car-grow {
-  flex: 1 1 auto;
-}
-
-/* ==========================================================================
-   2. 主壳：左侧控制带 + 右侧舞台
-   ========================================================================== */
-.zf-car-shell {
-  flex: 1 1 0;
-  min-height: 0;
-  display: flex;
-  width: 100%;
-  overflow: hidden;
-}
-
-.zf-car-rail {
-  flex: 0 0 var(--car-rail-w);
-  width: var(--car-rail-w);
-  display: flex;
-  flex-direction: column;
-  padding: 14px 12px 24px;
-  background: rgba(16, 18, 25, 0.78);
-  border-right: 1px solid var(--car-hair);
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-}
-
-.zf-car-rail > * + * {
-  margin-top: 8px;
-}
-
-.zf-car-nav {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: 70px;
-  padding: 0 18px;
-  border-radius: var(--car-r-lg);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--car-text-2);
-  font-size: var(--car-fs-nav);
-  font-weight: 700;
-  text-align: left;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.zf-car-nav svg {
-  width: 28px;
-  height: 28px;
-  margin-right: 14px;
-  flex-shrink: 0;
-}
-
-.zf-car-nav.on {
-  background: var(--car-accent-grad);
-  border-color: rgba(255, 255, 255, 0.24);
-  box-shadow: var(--car-glow-accent), var(--car-sheen);
-  color: #fff;
-}
-
+/* 2. Stage, Shelves & Poster Cards */
 .zf-car-stage {
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-  padding: var(--car-pad) 26px 56px;
+  flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y;
+  padding: var(--car-pad-y) var(--car-pad-x) 48px;
 }
+.zf-car-section { display: flex; flex-direction: column; }
+.zf-car-section > * + * { margin-top: 16px; }
+.zf-car-heading { display: flex; align-items: center; justify-content: space-between; }
+.zf-car-heading h1 { margin: 0; font-size: 26px; font-weight: 850; letter-spacing: -0.02em; display: inline-block; }
+.zf-car-heading-sub { margin-left: 12px; font-size: 14px; font-weight: 600; color: var(--car-muted); }
+.zf-car-rows { display: flex; flex-direction: column; }
+.zf-car-rows > * + * { margin-top: 24px; }
+.zf-car-row-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.zf-car-row-head h2 { margin: 0; font-size: 19px; font-weight: 800; }
+.zf-car-row-head span { font-size: 14px; color: var(--car-muted); }
+.zf-car-text-btn { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; border: 0; background: transparent; color: var(--car-text-2); font-size: 14px; font-weight: 650; cursor: pointer; }
+.zf-car-text-btn svg { margin-right: 5px; }
+.zf-car-row-track { display: flex; overflow-x: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x; padding: 2px 2px 6px; }
+.zf-car-row-track > * + * { margin-left: 14px; }
+.zf-car-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--car-poster-min), 1fr)); grid-gap: 16px 14px; gap: 16px 14px; }
+.zf-car-card { position: relative; display: flex; flex-direction: column; flex: 0 0 var(--car-poster-row-w); width: var(--car-poster-row-w); padding: 0; border: 0; background: transparent; color: var(--car-text); text-align: left; cursor: pointer; }
+.zf-car-grid .zf-car-card { flex: 0 0 auto; width: 100%; }
+.zf-car-card-poster { position: relative; width: 100%; height: 0; padding-top: 150%; border-radius: 14px; overflow: hidden; background: #1a1d27; border: 1px solid var(--car-line); }
+.zf-car-card-poster-inner { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
+.zf-car-poster-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.zf-car-poster-fallback { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 10px; text-align: center; background: #1b1f2c; color: var(--car-muted); font-size: 15px; font-weight: 700; }
+.zf-car-badge-tr, .zf-car-badge-bl { position: absolute; padding: 3px 8px; border-radius: 8px; background: rgba(10, 12, 18, 0.84); border: 1px solid rgba(255, 255, 255, 0.14); font-size: 13px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.zf-car-badge-tr { top: 8px; right: 8px; color: #fde68a; }
+.zf-car-badge-bl { left: 8px; bottom: 10px; color: #e2e8f0; max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zf-car-progress-track { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: rgba(255, 255, 255, 0.22); }
+.zf-car-progress-bar { height: 100%; background: var(--car-accent-grad); }
+.zf-car-card-title { margin-top: 7px; font-size: 16px; font-weight: 700; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* ==========================================================================
-   3. 通用页面排版与大海报行
-   ========================================================================== */
-.zf-car-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-
-.zf-car-heading h1 {
-  margin: 0;
-  font-size: var(--car-fs-xl);
-  font-weight: 850;
-  letter-spacing: -0.02em;
-  color: var(--car-text);
-}
-
-.zf-car-heading-brand {
-  margin-left: 16px;
-  font-size: 19px;
-  font-weight: 600;
-  color: var(--car-muted);
-  white-space: nowrap;
-}
-
-.zf-car-rows {
-  display: flex;
-  flex-direction: column;
-}
-
-.zf-car-rows > * + * {
-  margin-top: 26px;
-}
-
-.zf-car-row-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-
-.zf-car-row-head h3 {
-  margin: 0;
-  font-size: var(--car-fs-lg);
-  font-weight: 800;
-  color: var(--car-text);
-}
-
-.zf-car-row-head span {
-  font-size: var(--car-fs-xs);
-  color: var(--car-muted);
-}
-
-.zf-car-row-track {
-  display: flex;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  touch-action: pan-x;
-  padding: 4px 4px 8px;
-}
-
-.zf-car-row-track > * + * {
-  margin-left: 16px;
-}
-
-/* 大海报卡片（padding-top: 150% 兼容所有 Chrome/WebView 版本） */
-.zf-car-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  flex: 0 0 var(--car-poster-row-w);
-  width: var(--car-poster-row-w);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--car-text);
-  text-align: left;
-  cursor: pointer;
-}
-
-.zf-car-grid .zf-car-card {
-  flex: 0 0 auto;
-  width: 100%;
-}
-
-.zf-car-card-poster {
-  position: relative;
-  width: 100%;
-  height: 0;
-  padding-top: 150%;
-  border-radius: var(--car-r-lg);
-  overflow: hidden;
-  background: #1d202b;
-  border: 1px solid var(--car-line);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
-}
-
-.zf-car-card-poster-inner {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-}
-
-.zf-car-poster-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.zf-car-poster-fallback {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  padding: 12px;
-  text-align: center;
-  background: #1e2230;
-  color: #94a3b8;
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.zf-car-badge-tr {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  padding: 4px 10px;
-  border-radius: 10px;
-  background: rgba(12, 14, 20, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #fde68a;
-  font-size: var(--car-fs-xs);
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
-
-.zf-car-badge-tl {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  padding: 4px 10px;
-  border-radius: 10px;
-  background: rgba(16, 185, 129, 0.92);
-  color: #052e1e;
-  font-size: 14px;
-  font-weight: 800;
-}
-
-.zf-car-badge-bl {
-  position: absolute;
-  left: 10px;
-  bottom: 12px;
-  padding: 4px 10px;
-  border-radius: 10px;
-  background: rgba(12, 14, 20, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #e2e8f0;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.zf-car-progress-track {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 6px;
-  background: rgba(255, 255, 255, 0.22);
-}
-
-.zf-car-progress-bar {
-  height: 100%;
-  background: var(--car-accent-grad);
-}
-
-.zf-car-card-title {
-  margin-top: 9px;
-  font-size: 22px;
-  font-weight: 750;
-  line-height: 1.25;
-  color: var(--car-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.zf-car-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--car-poster-w), 1fr));
-  grid-gap: 18px 16px;
-  gap: 18px 16px;
-}
-
-/* ==========================================================================
-   4. 搜索页（主按钮贴左 + 输入框吃满右侧 + 热词/历史单行贴左）
-   ========================================================================== */
-.zf-car-searchbar {
-  display: flex;
-  align-items: stretch;
-  margin-bottom: 14px;
-}
-
-.zf-car-searchbar > * + * {
-  margin-left: 12px;
-}
-
+/* 3. Buttons, Inputs, Pills, Segmented Tabs */
 .zf-car-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--car-field-h);
-  padding: 0 24px;
-  border-radius: var(--car-r-lg);
-  border: 1px solid var(--car-line-strong);
-  background: var(--car-surface-1);
-  box-shadow: var(--car-sheen);
-  color: var(--car-text);
-  font-size: var(--car-fs-btn);
-  font-weight: 750;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.zf-car-btn svg {
-  margin-right: 9px;
-  flex-shrink: 0;
-}
-
-.zf-car-btn.primary {
-  background: var(--car-accent-grad);
-  border-color: rgba(255, 255, 255, 0.28);
-  box-shadow: var(--car-glow-accent);
-  color: #fff;
-}
-
-.zf-car-btn.teal {
-  background: var(--car-teal-grad);
-  border-color: rgba(255, 255, 255, 0.24);
-  box-shadow: var(--car-glow-teal);
-  color: #052e1e;
-}
-
-.zf-car-input {
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: var(--car-field-h);
-  padding: 0 20px;
-  border-radius: var(--car-r-lg);
-  border: 1px solid var(--car-line-strong);
-  background: rgba(255, 255, 255, 0.065);
-  color: var(--car-text);
-  font-size: var(--car-fs-btn);
-  font-weight: 500;
-}
-
-.zf-car-input::placeholder {
-  color: var(--car-muted);
-}
-
-.zf-car-chip-row {
-  display: flex;
-  align-items: center;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  touch-action: pan-x;
-  padding: 4px 2px 10px;
-}
-
-.zf-car-chip-row > * + * {
-  margin-left: 10px;
-}
-
-.zf-car-pill {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--car-row-h);
-  padding: 0 18px;
-  border-radius: var(--car-r-md);
-  border: 1px solid var(--car-line);
-  background: var(--car-surface-1);
-  box-shadow: var(--car-sheen);
-  color: var(--car-text-2);
-  font-size: 20px;
-  font-weight: 650;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.zf-car-pill.on {
-  background: var(--car-accent-soft);
-  border-color: var(--car-accent-2);
-  color: #fff;
-}
-
-.zf-car-pill.quark.on {
-  background: var(--car-teal-soft);
-  border-color: var(--car-teal);
-  color: #d1fae5;
-}
-
-.zf-car-pill small {
-  margin-left: 8px;
-  font-size: 16px;
-  color: var(--car-muted);
-  font-weight: 500;
-}
-.zf-car-pill.on small {
-  color: #cbd5ff;
-}
-
-.zf-car-info-bar {
-  text-align: center;
-  font-size: 19px;
-  font-weight: 600;
-  color: var(--car-muted);
-  margin: 6px 0 14px;
-}
-
-/* ==========================================================================
-   5. 分类页
-   ========================================================================== */
-.zf-car-cat-filters {
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 14px;
-}
-
-.zf-car-cat-filters > * + * {
-  margin-top: 6px;
-}
-
-.zf-car-more-wrap {
-  display: flex;
-  justify-content: flex-start;
-  padding: 20px 0 8px;
-}
-
-/* ==========================================================================
-   6. 选集详情页（海报 + 左侧立即播放 + 双层选源 + 选集矩阵）
-   ========================================================================== */
-.zf-car-detail {
-  display: flex;
-  flex-direction: column;
-}
-
-.zf-car-detail > * + * {
-  margin-top: 14px;
-}
-
-.zf-car-detail-head {
-  display: flex;
-  align-items: center;
-  padding: 16px 20px;
-  border-radius: var(--car-r-xl);
-  background: var(--car-panel);
-  border: 1px solid var(--car-hair);
-  box-shadow: var(--car-sheen);
-}
-
-.zf-car-detail-poster {
-  flex: 0 0 88px;
-  width: 88px;
-  height: 132px;
-  margin-right: 20px;
-  border-radius: 12px;
-  overflow: hidden;
-  background: #1d202b;
-  border: 1px solid var(--car-line);
-}
-
-.zf-car-detail-poster img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.zf-car-detail-meta {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.zf-car-detail-meta h2 {
-  margin: 0;
-  font-size: 32px;
-  font-weight: 850;
-  color: var(--car-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.zf-car-detail-sub {
-  margin-top: 6px;
-  font-size: 19px;
-  color: var(--car-text-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.zf-car-detail-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  margin-top: 10px;
-  margin-left: -6px;
-  margin-right: -6px;
-  margin-bottom: -6px;
-}
-
-.zf-car-detail-actions > * {
-  margin: 6px;
-}
-
-.zf-car-lines-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--car-line);
-}
-
-.zf-car-seg-tabs {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px;
-  margin-right: 14px;
-  margin-bottom: 4px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--car-line);
-  flex-shrink: 0;
-}
-
-.zf-car-seg-tabs > * + * {
-  margin-left: 6px;
-}
-
-.zf-car-seg-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 46px;
-  padding: 0 16px;
-  border-radius: 12px;
-  border: 0;
-  background: transparent;
-  color: var(--car-muted);
-  font-size: 19px;
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.zf-car-seg-tab svg {
-  margin-right: 6px;
-}
-
-.zf-car-seg-tab.on {
-  background: var(--car-surface-hover);
-  color: var(--car-text);
-  box-shadow: var(--car-sheen);
-}
-
-.zf-car-seg-tab.quark.on {
-  background: var(--car-teal-soft);
-  color: #a7f3d0;
-}
-
-.zf-car-eps-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--car-text-2);
-}
-
-.zf-car-eps-head > * + * {
-  margin-left: 12px;
-  font-size: 16px;
-  color: var(--car-muted);
-}
-
-.zf-car-eps-grid {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  grid-gap: 12px;
-  gap: 12px;
-}
-
-.zf-car-ep-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 70px;
-  padding: 0 12px;
-  border-radius: 15px;
-  border: 1px solid var(--car-line);
-  background: var(--car-surface-1);
-  box-shadow: var(--car-sheen);
-  color: var(--car-text);
-  font-size: 22px;
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.zf-car-ep-btn.on {
-  background: var(--car-accent-grad);
-  border-color: rgba(255, 255, 255, 0.28);
-  box-shadow: var(--car-glow-accent);
-  color: #fff;
-}
-
-.zf-car-ep-btn.cached {
-  border-color: rgba(52, 211, 153, 0.5);
-}
-
-.zf-car-movie-play-row {
-  display: flex;
-  align-items: center;
-}
-
-.zf-car-movie-ep-btn {
-  min-width: 300px;
-  max-width: 520px;
-  padding: 0 28px;
-}
-
-.zf-car-movie-ep-btn svg {
-  margin-right: 10px;
-  flex-shrink: 0;
-}
-
-.zf-car-empty-eps {
-  display: flex;
-  align-items: center;
-  padding: 20px 24px;
-  border-radius: var(--car-r-lg);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--car-line);
-  color: var(--car-muted);
-  font-size: 19px;
-}
-
-.zf-car-empty-eps > * + * {
-  margin-left: 16px;
-}
-
-/* ==========================================================================
-   7. 3:7 分屏零黑边播放器 + 双层全屏 + 3秒自动隐藏浮条
-   ========================================================================== */
-.zf-car-player {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 60;
-  background: #000;
-  display: flex;
-  flex-direction: column;
-}
-
-.zf-car-play-body {
-  flex: 1 1 0;
-  min-height: 0;
-  display: flex;
-  width: 100%;
-  height: 100%;
-}
-
-.zf-car-play-side {
-  flex: 0 0 32%;
-  width: 32%;
-  min-width: 320px;
-  max-width: 560px;
-  display: flex;
-  flex-direction: column;
-  padding: 16px;
-  background: linear-gradient(180deg, #171922 0%, #101219 100%);
-  border-right: 1px solid var(--car-hair);
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
-  touch-action: pan-y;
-}
-
-.zf-car-play-side > * + * {
-  margin-top: 12px;
-}
-
-.zf-car-play-title {
-  font-size: 26px;
-  font-weight: 850;
-  line-height: 1.2;
-  color: var(--car-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.zf-car-play-sub {
-  margin-top: 5px;
-  font-size: 17px;
-  font-weight: 600;
-  color: var(--car-muted);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.zf-car-play-sub > * {
-  margin-right: 8px;
-  margin-bottom: 4px;
-}
-
-.zf-car-direct-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 10px;
-  border-radius: 999px;
-  background: var(--car-teal-soft);
-  border: 1px solid rgba(52, 211, 153, 0.4);
-  color: #a7f3d0;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-/* 3 × 2 驾驶者触控操作网格 */
-.zf-car-play-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  grid-gap: 9px;
-  gap: 9px;
-}
-
-.zf-car-pbtn {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 64px;
-  padding: 8px 6px;
-  border-radius: 14px;
-  border: 1px solid var(--car-line-strong);
-  background: var(--car-surface-1);
-  box-shadow: var(--car-sheen);
-  color: var(--car-text);
-  cursor: pointer;
-}
-
-.zf-car-pbtn b {
-  margin-top: 5px;
-  font-size: 18px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.zf-car-pbtn.primary {
-  background: var(--car-accent-grad);
-  border-color: rgba(255, 255, 255, 0.28);
-  color: #fff;
-}
-
-.zf-car-side-block {
-  display: flex;
-  flex-direction: column;
-  padding-top: 12px;
-  border-top: 1px solid var(--car-line);
-}
-
-.zf-car-side-block > * + * {
-  margin-top: 10px;
-}
-
-.zf-car-side-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 18px;
-  font-weight: 750;
-  color: var(--car-text-2);
-}
-
-.zf-car-side-head small {
-  font-size: 15px;
-  color: var(--car-muted);
-  font-weight: 600;
-}
-
-.zf-car-side-pills {
-  display: flex;
-  flex-wrap: wrap;
-  max-height: 118px;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  margin: -4px;
-}
-
-.zf-car-side-pills > * {
-  margin: 4px;
-}
-
-.zf-car-side-pills .zf-car-pill {
-  min-height: 42px;
-  padding: 0 14px;
-  font-size: 17px;
-}
-
-.zf-car-side-eps {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  grid-gap: 8px;
-  gap: 8px;
-}
-
-.zf-car-side-eps .zf-car-ep-btn {
-  min-height: 50px;
-  font-size: 18px;
-  border-radius: 12px;
-}
-
-.zf-car-play-stage {
-  position: relative;
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 0;
-  background: #000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.zf-car-play-stage video {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  background: #000;
-}
-
-.zf-car-play-start {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  display: inline-flex;
-  align-items: center;
-  padding: 18px 34px;
-  border-radius: 999px;
-  border: 2px solid rgba(255, 255, 255, 0.35);
-  background: rgba(15, 18, 28, 0.9);
-  color: #fff;
-  font-size: 26px;
-  font-weight: 800;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
-  cursor: pointer;
-  z-index: 5;
-}
-
-.zf-car-play-start svg {
-  margin-right: 12px;
-}
-
-.zf-car-play-status {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  max-width: 82%;
-  padding: 16px 24px;
-  border-radius: 18px;
-  background: rgba(14, 17, 25, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.6);
-  z-index: 4;
-}
-
-.zf-car-play-status > * + * {
-  margin-left: 14px;
-}
-
-.zf-car-play-status.error {
-  pointer-events: auto;
-  border-color: rgba(255, 90, 95, 0.45);
-}
-
-.zf-car-play-status-main {
-  font-size: 21px;
-  font-weight: 750;
-  color: var(--car-text);
-}
-
-.zf-car-play-status-hint {
-  margin-top: 4px;
-  font-size: 16px;
-  color: var(--car-text-2);
-}
-
-/* Theater 全屏模式 */
-.zf-car-player.zf-car-theater .zf-car-play-side {
-  display: none;
-}
-
-.zf-car-fs-bar {
-  position: fixed;
-  top: 20px;
-  right: 24px;
-  z-index: 70;
-  display: none;
-  align-items: center;
-  padding: 10px 14px;
-  border-radius: 18px;
-  background: rgba(16, 18, 26, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.22s ease;
-}
-
-.zf-car-fs-bar > * + * {
-  margin-left: 10px;
-}
-
-.zf-car-player.zf-car-theater .zf-car-fs-bar {
-  display: flex;
-}
-
-.zf-car-player.zf-car-theater.zf-car-fs-bar-on .zf-car-fs-bar {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.zf-car-fs-bar .zf-car-btn {
-  min-height: 48px;
-  padding: 0 18px;
-  font-size: 18px;
-}
-
-/* ==========================================================================
-   8. 车机专属整屏面板（登录贴左、双夸克大码并排、车机诊断）
-   ========================================================================== */
+  display: inline-flex; align-items: center; justify-content: center; min-height: var(--car-btn-h); padding: 0 20px;
+  border-radius: 14px; border: 1px solid var(--car-line-strong); background: var(--car-card-bg); color: var(--car-text);
+  font-size: 16px; font-weight: 700; white-space: nowrap; cursor: pointer; flex-shrink: 0;
+}
+.zf-car-btn svg { margin-right: 7px; flex-shrink: 0; }
+.zf-car-btn.compact { min-height: 38px; padding: 0 14px; font-size: 14px; border-radius: 11px; }
+.zf-car-btn.primary { background: var(--car-accent-grad); border-color: rgba(255, 255, 255, 0.24); color: #fff; }
+.zf-car-btn.teal { background: linear-gradient(135deg, #4ade80, #10b981); border-color: rgba(255, 255, 255, 0.22); color: #052e1e; }
+.zf-car-btn.amber { background: var(--car-amber); border-color: rgba(255, 255, 255, 0.25); color: #181205; }
+.zf-car-input { flex: 1 1 0; min-width: 0; width: 100%; min-height: var(--car-btn-h); padding: 0 16px; border-radius: 14px; border: 1px solid var(--car-line-strong); background: rgba(255, 255, 255, 0.06); color: var(--car-text); font-size: 16px; }
+.zf-car-input::placeholder { color: var(--car-muted); }
+.zf-car-search-input-wrap { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: center; }
+.zf-car-search-input-wrap .zf-car-input { padding-right: 44px; }
+.zf-car-input-clear { position: absolute; right: 10px; width: 30px; height: 30px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, 0.14); color: var(--car-text); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.zf-car-chip-row { display: flex; align-items: center; overflow-x: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x; padding: 2px 2px 4px; }
+.zf-car-chip-row > * + * { margin-left: 8px; }
+.zf-car-pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: var(--car-pill-h); padding: 0 15px; border-radius: 11px; border: 1px solid var(--car-line); background: var(--car-card-bg); color: var(--car-text-2); font-size: 15px; font-weight: 650; white-space: nowrap; cursor: pointer; }
+.zf-car-pill.on { background: var(--car-accent-soft); border-color: var(--car-accent); color: #fff; }
+.zf-car-pill.quark.on { background: var(--car-teal-soft); border-color: var(--car-teal); color: #d1fae5; }
+.zf-car-pill small { margin-left: 7px; font-size: 13px; color: var(--car-muted); }
+.zf-car-pill.on small { color: #d7e2ff; }
+.zf-car-seg-tabs { display: inline-flex; align-items: center; padding: 3px; border-radius: 12px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--car-line); flex-shrink: 0; }
+.zf-car-seg-tabs > * + * { margin-left: 4px; }
+.zf-car-seg-tab { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 13px; border-radius: 9px; border: 0; background: transparent; color: var(--car-muted); font-size: 14px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.zf-car-seg-tab svg { margin-right: 5px; }
+.zf-car-seg-tab.on { background: var(--car-card-hover); color: var(--car-text); }
+.zf-car-seg-tab.quark.on { background: var(--car-teal-soft); color: #a7f3d0; }
+.zf-car-guest-banner { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-radius: 14px; background: rgba(94, 132, 255, 0.12); border: 1px solid rgba(94, 132, 255, 0.3); color: #dce6ff; font-size: 15px; font-weight: 600; }
+.zf-car-guest-banner > * + * { margin-left: 12px; }
+.zf-car-loading-row { display: flex; align-items: center; padding: 24px 0; color: var(--car-text-2); font-size: 16px; }
+.zf-car-loading-row > * + * { margin-left: 10px; }
+.zf-car-empty-box { padding: 18px 20px; border-radius: 14px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--car-line); color: var(--car-muted); font-size: 15px; text-align: center; }
+.zf-car-more-wrap { display: flex; justify-content: center; padding-top: 8px; }
+
+/* 4. Media Detail & High-Contrast Source Status */
+.zf-car-detail-head { display: flex; align-items: flex-start; padding: 16px 18px; border-radius: 18px; background: var(--car-surface); border: 1px solid var(--car-line); }
+.zf-car-detail-poster { flex: 0 0 96px; width: 96px; height: 144px; margin-right: 18px; border-radius: 12px; overflow: hidden; background: #1b1f2c; border: 1px solid var(--car-line); }
+.zf-car-detail-meta { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.zf-car-detail-meta h1 { margin: 0; font-size: 26px; font-weight: 850; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zf-car-detail-sub { margin-top: 4px; font-size: 15px; color: var(--car-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zf-car-detail-overview { margin: 6px 0 0; font-size: 14px; line-height: 1.45; color: var(--car-muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.zf-car-sources-bar { padding: 10px 14px; border-radius: 14px; background: rgba(255, 255, 255, 0.035); border: 1px solid var(--car-line); }
+.zf-car-source-searching { display: inline-flex; align-items: center; padding: 6px 14px; border-radius: 999px; background: var(--car-amber-soft); border: 1px solid rgba(245, 185, 66, 0.5); color: #fde68a; font-size: 15px; font-weight: 700; }
+.zf-car-source-searching > * + * { margin-left: 8px; }
+.zf-car-source-warn { display: flex; flex-wrap: wrap; align-items: center; color: #fca5a5; font-size: 15px; font-weight: 650; }
+.zf-car-source-warn > * + * { margin-left: 10px; }
+.zf-car-lines-row { display: flex; align-items: center; min-width: 0; }
+.zf-car-lines-pills { flex: 1 1 0; min-width: 0; margin-left: 12px; padding: 0; }
+.zf-car-eps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); grid-gap: 10px; gap: 10px; }
+.zf-car-ep-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 50px; padding: 0 10px; border-radius: 12px; border: 1px solid var(--car-line); background: var(--car-card-bg); color: var(--car-text); font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.zf-car-ep-btn.on { background: var(--car-accent-grad); border-color: rgba(255, 255, 255, 0.28); color: #fff; }
+.zf-car-ep-btn.cached { border-color: rgba(52, 211, 153, 0.48); }
+
+/* 5. Full-Bleed Cinema Player + Auto-Hiding HUD + Slide-Over Drawer */
+.zf-car-player { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 60; background: #000; overflow: hidden; }
+.zf-car-play-stage { position: relative; width: 100%; height: 100%; background: #000; display: flex; align-items: center; justify-content: center; }
+.zf-car-play-stage video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.zf-car-hud-top, .zf-car-hud-bottom { position: absolute; left: 0; right: 0; z-index: 6; opacity: 0; pointer-events: none; transition: opacity 0.22s ease; }
+.zf-car-player.hud-on .zf-car-hud-top, .zf-car-player.hud-on .zf-car-hud-bottom { opacity: 1; pointer-events: auto; }
+.zf-car-hud-top { top: 0; display: flex; align-items: center; justify-content: space-between; padding: 14px 20px 26px; background: linear-gradient(180deg, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0) 100%); }
+.zf-car-hud-title { flex: 1 1 0; min-width: 0; margin: 0 14px; display: flex; align-items: baseline; overflow: hidden; }
+.zf-car-hud-title strong { font-size: 19px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zf-car-hud-title span { margin-left: 10px; font-size: 15px; color: var(--car-text-2); white-space: nowrap; flex-shrink: 0; }
+.zf-car-hud-pill { display: inline-flex; align-items: center; justify-content: center; height: 42px; padding: 0 15px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(18, 20, 28, 0.76); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); color: #fff; font-size: 15px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.zf-car-hud-pill svg { margin-right: 6px; }
+.zf-car-hud-pill.icon-only { width: 42px; padding: 0; }
+.zf-car-hud-pill.icon-only svg { margin-right: 0; }
+.zf-car-hud-pill.subtle { background: rgba(255, 255, 255, 0.14); }
+.zf-car-play-center { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 6; display: flex; align-items: center; }
+.zf-car-play-center > * + * { margin-left: 22px; }
+.zf-car-play-circle { display: inline-flex; align-items: center; justify-content: center; width: 60px; height: 60px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(16, 18, 26, 0.72); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); color: #fff; cursor: pointer; }
+.zf-car-play-circle.main { width: 78px; height: 78px; background: rgba(255, 255, 255, 0.2); border-color: rgba(255, 255, 255, 0.42); }
+.zf-car-hud-bottom { bottom: 0; display: flex; flex-direction: column; padding: 24px 20px 14px; background: linear-gradient(0deg, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0) 100%); }
+.zf-car-scrubber-row { display: flex; align-items: center; margin-bottom: 10px; }
+.zf-car-time { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: #e2e8f0; min-width: 52px; text-align: center; }
+.zf-car-scrubber-wrap { position: relative; flex: 1 1 0; height: 36px; margin: 0 10px; display: flex; align-items: center; }
+.zf-car-scrubber-track { width: 100%; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.25); overflow: hidden; }
+.zf-car-scrubber-fill { height: 100%; background: #fff; border-radius: 999px; }
+.zf-car-scrubber-input { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; margin: 0; }
+.zf-car-hud-controls { display: flex; align-items: center; justify-content: space-between; overflow-x: auto; }
+.zf-car-play-start { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 7; display: inline-flex; align-items: center; padding: 16px 30px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(14, 16, 24, 0.9); color: #fff; font-size: 20px; font-weight: 800; cursor: pointer; }
+.zf-car-play-start svg { margin-right: 10px; }
+.zf-car-play-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 7; display: flex; align-items: flex-start; max-width: 82%; padding: 16px 22px; border-radius: 18px; background: rgba(14, 16, 24, 0.92); border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65); }
+.zf-car-play-status.error { border-color: rgba(255, 98, 102, 0.5); }
+.zf-car-play-status-copy { margin-left: 14px; }
+.zf-car-play-status-main { font-size: 18px; font-weight: 750; }
+.zf-car-play-status-hint { margin-top: 4px; font-size: 14px; color: var(--car-text-2); }
+.zf-car-drawer-backdrop { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 12; background: rgba(0, 0, 0, 0.42); }
+.zf-car-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 380px; max-width: 86vw; display: flex; flex-direction: column; background: rgba(16, 18, 26, 0.92); backdrop-filter: blur(26px) saturate(145%); -webkit-backdrop-filter: blur(26px) saturate(145%); border-left: 1px solid var(--car-line-strong); box-shadow: -16px 0 46px rgba(0, 0, 0, 0.6); }
+.zf-car-drawer-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--car-line); }
+.zf-car-drawer-body { flex: 1 1 0; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 16px 24px; }
+.zf-car-drawer-item { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--car-line); background: var(--car-card-bg); color: var(--car-text); font-size: 15px; font-weight: 650; text-align: left; cursor: pointer; }
+.zf-car-drawer-item small { margin-top: 3px; font-size: 13px; color: var(--car-muted); }
+.zf-car-drawer-item.on { background: var(--car-accent-soft); border-color: var(--car-accent); color: #fff; }
+.zf-car-drawer-note { font-size: 13px; color: var(--car-muted); }
+.zf-car-drawer-section { padding-top: 10px; border-top: 1px solid var(--car-line); }
+.zf-car-drawer-label { font-size: 13px; font-weight: 700; color: var(--car-muted); margin-bottom: 8px; }
+.zf-car-drawer-eps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-gap: 8px; gap: 8px; }
+
+/* 6. Safe Non-Clipping Modals (align-items: flex-start + margin: auto 0 + internal scroll) */
 .zf-car-overlay {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 80;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  padding: 28px 42px;
-  background: rgba(8, 10, 15, 0.92);
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 80;
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: var(--car-overlay-pad); background: rgba(6, 8, 12, 0.88);
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
 }
-
 .zf-car-modal-card {
-  width: 100%;
-  max-width: 720px;
-  display: flex;
-  flex-direction: column;
-  padding: 28px 32px;
-  border-radius: 26px;
-  background: var(--car-panel-solid);
-  border: 1px solid var(--car-line-strong);
-  box-shadow: 0 26px 70px rgba(0, 0, 0, 0.6);
+  margin: auto 0; width: 100%; max-width: 540px; max-height: var(--car-modal-max-h);
+  display: flex; flex-direction: column; overflow: hidden; border-radius: 22px;
+  background: var(--car-surface-solid); border: 1px solid var(--car-line-strong); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
 }
+.zf-car-modal-card.wide { max-width: 820px; }
+.zf-car-modal-head { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; padding: 16px 20px 12px; border-bottom: 1px solid var(--car-line); }
+.zf-car-modal-head h2 { margin: 0; font-size: 21px; font-weight: 800; }
+.zf-car-modal-sub { margin: 4px 0 0; font-size: 14px; color: var(--car-muted); }
+.zf-car-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 20px 20px; display: flex; flex-direction: column; }
+.zf-car-modal-body > * + * { margin-top: 12px; }
+.zf-car-field-lbl { font-size: 14px; font-weight: 700; color: var(--car-text-2); }
+.zf-car-hint-ok { font-size: 14px; color: #6ee7b7; }
+.zf-car-hint-err { font-size: 14px; font-weight: 700; color: var(--car-danger); }
+.zf-car-qr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: 16px; gap: 16px; }
+.zf-car-qr-panel { display: flex; flex-direction: column; align-items: center; padding: 14px; border-radius: 16px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--car-line); }
+.zf-car-qr-panel > * + * { margin-top: 10px; }
+.zf-car-qr-panel h3 { margin: 0; font-size: 16px; font-weight: 750; }
+.zf-car-qr-box { width: 192px; height: 192px; border-radius: 14px; background: #fff; padding: 10px; display: flex; align-items: center; justify-content: center; overflow: hidden; color: #111827; }
+.zf-car-qr-box img { width: 100%; height: 100%; display: block; }
+.zf-car-qr-done { display: flex; flex-direction: column; align-items: center; color: #059669; font-weight: 800; font-size: 16px; }
+.zf-car-qr-status { font-size: 13px; color: var(--car-text-2); text-align: center; }
+.zf-car-diag-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: 10px; gap: 10px; margin: 0; }
+.zf-car-diag-item { padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.045); border: 1px solid var(--car-line); }
+.zf-car-diag-item dt { font-size: 13px; color: var(--car-muted); margin-bottom: 3px; }
+.zf-car-diag-item dd { margin: 0; font-size: 15px; font-weight: 700; word-break: break-word; }
+.zf-car-ua-box { padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.035); color: var(--car-muted); font-size: 13px; word-break: break-all; }
+.zf-car-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 100; padding: 10px 22px; border-radius: 999px; background: rgba(18, 22, 32, 0.94); border: 1px solid rgba(255, 255, 255, 0.2); color: #fff; font-size: 15px; font-weight: 700; pointer-events: none; white-space: nowrap; }
 
-.zf-car-modal-card > * + * {
-  margin-top: 14px;
-}
-
-.zf-car-modal-card.wide {
-  max-width: 1060px;
-}
-
-.zf-car-modal-card h2 {
-  margin: 0;
-  font-size: 32px;
-  font-weight: 850;
-}
-
-.zf-car-modal-actions {
-  display: flex;
-  align-items: center;
-  margin-top: 8px;
-}
-
-.zf-car-modal-actions > * + * {
-  margin-left: 14px;
-}
-
-.zf-car-field-lbl {
-  font-size: 19px;
-  font-weight: 700;
-  color: var(--car-text-2);
-}
-
-.zf-car-qr-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-gap: 20px;
-  gap: 20px;
-}
-
-.zf-car-qr-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 20px;
-  border-radius: 20px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--car-line);
-}
-
-.zf-car-qr-panel > * + * {
-  margin-top: 12px;
-}
-
-.zf-car-qr-panel h3 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 800;
-}
-
-.zf-car-qr-box {
-  width: 232px;
-  height: 232px;
-  border-radius: 16px;
-  background: #fff;
-  padding: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  color: #111827;
-}
-
-.zf-car-qr-box img,
-.zf-car-qr-box svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.zf-car-diag-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-gap: 12px;
-  gap: 12px;
-}
-
-.zf-car-diag-item {
-  padding: 12px 16px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--car-line);
-}
-
-.zf-car-diag-item dt {
-  font-size: 15px;
-  color: var(--car-muted);
-  margin-bottom: 4px;
-}
-
-.zf-car-diag-item dd {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 750;
-  color: var(--car-text);
-  word-break: break-all;
-}
-
-.zf-car-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 28px;
-  transform: translateX(-50%);
-  z-index: 100;
-  padding: 12px 26px;
-  border-radius: 999px;
-  background: rgba(18, 22, 34, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  color: #fff;
-  font-size: 19px;
-  font-weight: 700;
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
-  pointer-events: none;
-}
-
-/* ==========================================================================
-   9. 向下兼容档 A：中等宽屏（1440×900 / 1656×928）
-   ========================================================================== */
-@media (max-width: 1680px) {
+/* 7. Responsive Head-Unit Breakpoints (1024x600, 1280x720, 1920x720) */
+@media (max-width: 1280px), (max-height: 740px) {
   .zf-car-app {
-    --car-top-h: 62px;
-    --car-rail-w: 188px;
-    --car-poster-row-w: 208px;
-    --car-poster-w: 178px;
-    --car-row-h: 46px;
-    --car-field-h: 56px;
-    --car-fs-xl: 28px;
-    --car-fs-lg: 21px;
-    --car-fs-md: 18px;
-    --car-fs-sm: 16px;
-    --car-fs-xs: 14px;
-    --car-fs-nav: 21px;
-    --car-fs-btn: 19px;
-    --car-fs-clock: 27px;
+    --car-top-h: 54px; --car-pad-x: 16px; --car-pad-y: 12px;
+    --car-poster-row-w: 156px; --car-poster-min: 148px;
+    --car-pill-h: 38px; --car-btn-h: 42px;
+    --car-overlay-pad: 12px 16px; --car-modal-max-h: calc(100vh - 24px);
   }
-
-  .zf-car-statusbar { padding: 0 18px; }
-  .zf-car-statusbar > * + * { margin-left: 12px; }
-  .zf-car-stat { font-size: 16px; }
-  .zf-car-chip { min-height: 40px; padding: 0 14px; font-size: 16px; }
-  .zf-car-icon-btn { width: 40px; height: 40px; }
-  .zf-car-nav { min-height: 56px; padding: 0 14px; }
-  .zf-car-nav svg { width: 23px; height: 23px; margin-right: 11px; }
-  .zf-car-card-title { font-size: 18px; }
-  .zf-car-detail-poster { flex-basis: 76px; width: 76px; height: 114px; margin-right: 16px; }
-  .zf-car-detail-meta h2 { font-size: 26px; }
-  .zf-car-detail-sub { font-size: 16px; }
-  .zf-car-eps-grid { grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); }
-  .zf-car-ep-btn { min-height: 58px; font-size: 18px; }
-  .zf-car-play-side { flex: 0 0 31%; min-width: 320px; max-width: 460px; padding: 14px; }
-  .zf-car-play-title { font-size: 22px; }
-  .zf-car-pbtn { min-height: 54px; }
-  .zf-car-pbtn b { font-size: 15px; }
-}
-
-/* ==========================================================================
-   10. 向下兼容档 B：紧凑横屏 / 带系统顶栏底栏的车机屏（≤1360px 或 高度 ≤700px）
-   ========================================================================== */
-@media (max-width: 1360px), (max-height: 700px) {
-  .zf-car-app {
-    --car-top-h: 52px;
-    --car-rail-w: 150px;
-    --car-pad: 12px;
-    --car-poster-row-w: 164px;
-    --car-poster-w: 146px;
-    --car-row-h: 38px;
-    --car-field-h: 44px;
-    --car-fs-xl: 22px;
-    --car-fs-lg: 18px;
-    --car-fs-md: 15px;
-    --car-fs-sm: 14px;
-    --car-fs-xs: 13px;
-    --car-fs-nav: 17px;
-    --car-fs-btn: 15px;
-    --car-fs-clock: 22px;
-  }
-
-  .zf-car-statusbar { padding: 0 14px; }
-  .zf-car-statusbar > * + * { margin-left: 10px; }
-  .zf-car-stat { font-size: 14px; }
-  .zf-car-stat-user { padding: 2px 10px; }
-  .zf-car-topbar-actions > * + * { margin-left: 8px; }
-  .zf-car-chip { min-height: 34px; padding: 0 12px; font-size: 14px; }
-  .zf-car-chip svg { margin-right: 5px; }
+  .zf-car-clock { font-size: 18px; margin-right: 10px; }
+  .zf-car-nav-pill { height: 34px; padding: 0 12px; font-size: 14px; }
+  .zf-car-chip { height: 34px; padding: 0 11px; font-size: 13px; }
   .zf-car-icon-btn { width: 34px; height: 34px; }
-  .zf-car-rail { padding: 8px 8px 20px; }
-  .zf-car-rail > * + * { margin-top: 4px; }
-  .zf-car-nav { min-height: 44px; padding: 0 12px; border-radius: 11px; }
-  .zf-car-nav svg { width: 19px; height: 19px; margin-right: 9px; }
-  .zf-car-stage { padding: 12px 16px 48px; }
-  .zf-car-card-title { font-size: 15px; margin-top: 6px; }
-  .zf-car-pill { padding: 0 13px; font-size: 14px; border-radius: 10px; }
-  .zf-car-detail > * + * { margin-top: 10px; }
-  .zf-car-detail-head { padding: 10px 14px; border-radius: 16px; }
-  .zf-car-detail-poster { flex-basis: 60px; width: 60px; height: 90px; margin-right: 14px; }
-  .zf-car-detail-meta h2 { font-size: 20px; }
-  .zf-car-detail-sub { font-size: 13px; margin-top: 3px; }
-  .zf-car-detail-actions { margin-top: 6px; margin-left: -4px; margin-right: -4px; margin-bottom: -4px; }
-  .zf-car-detail-actions > * { margin: 4px; }
-  .zf-car-btn { padding: 0 16px; border-radius: 12px; }
-  .zf-car-btn svg { margin-right: 6px; }
-  .zf-car-lines-row { padding-bottom: 8px; }
-  .zf-car-seg-tabs { margin-right: 10px; border-radius: 12px; }
-  .zf-car-seg-tab { min-height: 34px; padding: 0 12px; font-size: 14px; border-radius: 9px; }
-  .zf-car-eps-head { font-size: 16px; }
-  .zf-car-eps-head > * + * { font-size: 13px; }
-  .zf-car-eps-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); grid-gap: 8px; gap: 8px; }
-  .zf-car-ep-btn { min-height: 46px; font-size: 15px; border-radius: 11px; }
-  .zf-car-movie-ep-btn { min-width: 220px; padding: 0 20px; }
-  .zf-car-play-side { flex: 0 0 30%; min-width: 270px; max-width: 380px; padding: 10px; }
-  .zf-car-play-side > * + * { margin-top: 8px; }
-  .zf-car-play-title { font-size: 18px; }
-  .zf-car-play-sub { font-size: 13px; }
-  .zf-car-pbtn { min-height: 44px; border-radius: 11px; }
-  .zf-car-pbtn b { font-size: 13px; margin-top: 3px; }
-  .zf-car-side-eps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .zf-car-side-eps .zf-car-ep-btn { min-height: 40px; font-size: 14px; }
-  .zf-car-qr-box { width: 184px; height: 184px; }
-  .zf-car-overlay { padding: 16px 20px; }
-  .zf-car-modal-card { padding: 20px 24px; border-radius: 20px; }
-  .zf-car-modal-card h2 { font-size: 24px; }
+  .zf-car-heading h1, .zf-car-detail-meta h1 { font-size: 21px; }
+  .zf-car-row-head h2 { font-size: 17px; }
+  .zf-car-card-title { font-size: 14px; }
+  .zf-car-detail-head { padding: 12px 14px; }
+  .zf-car-detail-poster { flex-basis: 72px; width: 72px; height: 108px; margin-right: 14px; }
+  .zf-car-detail-sub { font-size: 13px; }
+  .zf-car-ep-btn { min-height: 42px; font-size: 14px; }
+  .zf-car-qr-box { width: 156px; height: 156px; }
+  .zf-car-drawer { width: 340px; }
 }
-
-@media (max-width: 860px) {
-  .zf-car-app {
-    --car-rail-w: 110px;
-  }
-  .zf-car-qr-grid,
-  .zf-car-diag-grid {
-    grid-template-columns: 1fr;
-  }
-  .zf-car-play-body {
-    flex-direction: column-reverse;
-  }
-  .zf-car-play-side {
-    flex: 0 0 46%;
-    width: 100%;
-    min-width: 0;
-    max-width: none;
-    border-right: 0;
-    border-top: 1px solid var(--car-hair);
-  }
+@media (max-width: 760px) {
+  .zf-car-qr-grid, .zf-car-diag-grid { grid-template-columns: 1fr; }
+  .zf-car-lines-row { flex-direction: column; align-items: flex-start; }
+  .zf-car-lines-pills { margin-left: 0; margin-top: 8px; width: 100%; }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .zf-car-app *,
-  .zf-car-app *::before,
-  .zf-car-app *::after {
-    animation: none !important;
-    transition: none !important;
-  }
+  .zf-car-app *, .zf-car-app *::before, .zf-car-app *::after { animation: none !important; transition: none !important; }
 }

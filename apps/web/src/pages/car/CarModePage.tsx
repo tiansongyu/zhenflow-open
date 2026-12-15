@@ -1,76 +1,73 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Activity,
-  ArrowLeft,
-  Bookmark,
-  BookmarkCheck,
-  Film,
-  Home,
-  Loader2,
-  LogIn,
-  LogOut,
-  Monitor,
-  Play,
-  RefreshCw,
-  Search,
-  Smile,
-  Sparkles,
-  Tv,
-  Zap,
+  Activity, AlertTriangle, ArrowLeft, Bookmark, BookmarkCheck, Clock, Compass, Home,
+  Loader2, LogIn, LogOut, Mic, Monitor, Play, RefreshCw, Search, Shuffle, X, Zap,
 } from 'lucide-react';
-import { api, ApiError } from '../../lib/api';
+import { ResilientImage } from '../../components/MediaCard';
+import { api } from '../../lib/api';
 import { buildImageCandidates, formatEpisodeTag } from '../../lib/format';
 import {
-  getCategoryMeta,
-  getGenreOptionsForCategory,
-  REGION_OPTIONS,
-  SORT_OPTIONS,
-  type PrimaryCategoryKey,
-} from '../../lib/taxonomy';
-import { addSearchHistoryTerm, loadSearchHistory } from '../../lib/searchHistory';
+  buildHomeScopeKey, generateRandomSeed, getCurrentHourBucket,
+  msUntilNextHour, resolveDiscoverVisitSeed, resolveHomeVisitSeed,
+} from '../../lib/homeFeed';
 import {
-  computeCarQuarkBadge,
-  formatCarClock,
-  formatCarMediaTime,
-  formatCarSourcePill,
-  resolveCarDetailEpisodes,
-  runCarDomArrowNavigation,
+  getGuestContinueWatching, getGuestHistoryEntries, getGuestWatchlistItems,
+  pickGuestDefaultSource, removeGuestWatchlistState, updateGuestState, upsertGuestWatchlistState,
+} from '../../lib/guestStore';
+import { filterCarSourcesResponse } from '../../lib/playbackAccel';
+import { DEFAULT_HOT_SEARCH_TERMS, pickRandomHotSearchTerms } from '../../lib/playerPrefs';
+import {
+  ALL_CATALOG_CATEGORIES, getCategoryMeta, getGenreOptionsForCategory,
+  REGION_OPTIONS, SORT_OPTIONS, type CatalogCategoryKey,
+} from '../../lib/taxonomy';
+import { useSearchHistory } from '../../lib/useSearchHistory';
+import {
+  computeCarQuarkBadge, computeCarSourceUiState, dedupeWatchHistory, formatCarClock,
+  formatCarMediaTime, formatCarSourcePill, resolveCarDetailEpisodes, runCarDomArrowNavigation,
   type ArrowDirection,
 } from '../../lib/carNav';
 import { useAuth } from '../../contexts/AuthContext';
-import { ResilientImage } from '../../components/MediaCard';
 import type {
-  ContinueWatchingItem,
-  HomeResponse,
-  MediaCard as MediaCardDto,
-  MediaDetail,
-  MediaItemsResponse,
-  MediaSourceDto,
-  PlayableItemDto,
-  WatchlistItem,
+  ContinueWatchingItem, HomeResponse, MediaCard as MediaCardDto, MediaDetail,
+  MediaItemsResponse, MediaSourceDto, PlayableItemDto, WatchHistoryEntry, WatchlistItem,
 } from '../../types/api';
 import { CarDiagOverlay, CarLoginOverlay, CarQuarkBindOverlay } from './CarOverlays';
 import { CarPlayerOverlay } from './CarPlayerOverlay';
 import './car.css';
 
-type CarPageKey = 'home' | 'search' | 'cat' | 'watchlist' | 'detail';
+type CarTabKey = 'home' | 'discover' | 'search' | 'history' | 'watchlist' | 'detail';
 
-const HOT_SEARCH_TERMS = ['狂飙', '庆余年', '繁花', '漫长的季节', '海贼王', '奥本海默', '周处除三害', '哪吒'];
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+}
+
+function getSpeechCtor(): (new () => SpeechRecognitionLike) | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+function cardBadge(item: MediaCardDto): string | null {
+  if (item.kind === 'series' && item.main_episode_count > 1) return `共 ${item.main_episode_count} 集`;
+  return item.release_year ? String(item.release_year) : null;
+}
 
 function CarPosterCard({
-  title,
-  posterUrl,
-  rating,
-  hasQuark,
-  badgeBottom,
-  progressPercent,
-  onClick,
+  title, posterUrl, rating, badgeBottom, progressPercent, onClick,
 }: {
   title: string;
   posterUrl?: string | null;
   rating?: number | null;
-  hasQuark?: boolean;
   badgeBottom?: string | null;
   progressPercent?: number | null;
   onClick: () => void;
@@ -80,26 +77,16 @@ function CarPosterCard({
       <div className="zf-car-card-poster">
         <div className="zf-car-card-poster-inner">
           <ResilientImage
-            candidates={buildImageCandidates(posterUrl, null, 380)}
+            candidates={buildImageCandidates(posterUrl, null, 360)}
             alt={title}
             className="zf-car-poster-img"
-            fallback={
-              <div className="zf-car-poster-fallback">
-                {title}
-              </div>
-            }
+            fallback={<div className="zf-car-poster-fallback">{title}</div>}
           />
-          {hasQuark && <span className="zf-car-badge-tl">夸克</span>}
-          {rating && rating > 0 ? (
-            <span className="zf-car-badge-tr">★ {rating.toFixed(1)}</span>
-          ) : null}
+          {rating && rating > 0 ? <span className="zf-car-badge-tr">★ {rating.toFixed(1)}</span> : null}
           {badgeBottom && <span className="zf-car-badge-bl">{badgeBottom}</span>}
           {typeof progressPercent === 'number' && progressPercent > 0 && (
             <div className="zf-car-progress-track">
-              <div
-                className="zf-car-progress-bar"
-                style={{ width: `${Math.min(100, Math.max(4, Math.round(progressPercent)))}%` }}
-              />
+              <div className="zf-car-progress-bar" style={{ width: `${Math.min(100, Math.max(4, Math.round(progressPercent)))}%` }} />
             </div>
           )}
         </div>
@@ -109,8 +96,25 @@ function CarPosterCard({
   );
 }
 
+function MediaPosterGrid({ items, groupId, onOpen }: { items: MediaCardDto[]; groupId: string; onOpen: (id: string) => void }) {
+  return (
+    <div className="zf-car-grid" data-car-group={groupId} data-car-group-type="grid">
+      {items.map((item) => (
+        <CarPosterCard
+          key={item.id}
+          title={item.title}
+          posterUrl={item.poster_url}
+          rating={item.douban_rating ?? item.vote_average}
+          badgeBottom={cardBadge(item)}
+          onClick={() => onOpen(item.id)}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function CarModePage() {
-  const { user, preferences, cloudAccounts, isLoading: authLoading, logout } = useAuth();
+  const { user, guestState, preferences, cloudAccounts, sharedQuark, logout } = useAuth();
   const navigate = useNavigate();
 
   const appRef = useRef<HTMLDivElement>(null);
@@ -119,58 +123,63 @@ export function CarModePage() {
 
   const [kbdMode, setKbdMode] = useState(false);
   const [clock, setClock] = useState(() => formatCarClock(new Date()));
-  const [online, setOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Overlays
   const [loginOpen, setLoginOpen] = useState(false);
   const [bindOpen, setBindOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [tab, setTab] = useState<CarTabKey>('home');
+  const [prevTab, setPrevTab] = useState<CarTabKey>('home');
 
-  // Page state
-  const [page, setPage] = useState<CarPageKey>('home');
-  const [prevPage, setPrevPage] = useState<CarPageKey>('home');
-  const [activeCat, setActiveCat] = useState<PrimaryCategoryKey>('movie');
+  const [hourBucket, setHourBucket] = useState<number>(() => getCurrentHourBucket());
+  const scopeKey = buildHomeScopeKey(user?.id, hourBucket);
+  const [homeSeed, setHomeSeed] = useState<string>(() => resolveHomeVisitSeed(scopeKey));
+  const [discoverSeed, setDiscoverSeed] = useState<string>(() => resolveDiscoverVisitSeed(scopeKey));
 
-  // Home data
   const [homeData, setHomeData] = useState<HomeResponse | null>(null);
   const [homeLoading, setHomeLoading] = useState(false);
 
-  // Search data
+  const [discoverCat, setDiscoverCat] = useState<CatalogCategoryKey>('all');
+  const [discoverSort, setDiscoverSort] = useState('popularity');
+  const [discoverRegion, setDiscoverRegion] = useState('all');
+  const [discoverGenre, setDiscoverGenre] = useState('all');
+  const [discoverItems, setDiscoverItems] = useState<MediaCardDto[]>([]);
+  const [discoverTotal, setDiscoverTotal] = useState(0);
+  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const discoverOffsetRef = useRef(0);
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<MediaCardDto[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
   const [searchExecutedQuery, setSearchExecutedQuery] = useState('');
-  const [searchHistory, setSearchHistory] = useState<string[]>(() => loadSearchHistory(user?.id));
+  const [searchResults, setSearchResults] = useState<MediaCardDto[]>([]);
+  const [searchError, setSearchError] = useState<unknown>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const searchSeqRef = useRef(0);
+  const [hotSeed, setHotSeed] = useState<string>(() => generateRandomSeed());
+  const [hotTerms, setHotTerms] = useState<string[]>(() => pickRandomHotSearchTerms(DEFAULT_HOT_SEARCH_TERMS, 12));
+  const [hotLoading, setHotLoading] = useState(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const speechAvailable = useMemo(() => Boolean(getSpeechCtor()), []);
+  const { terms: searchHistory, recordSearch, clearAll: clearAllSearchHistory, refresh: refreshSearchHistory } = useSearchHistory();
 
-  // Category catalog data
-  const [catSort, setCatSort] = useState('popularity');
-  const [catRegion, setCatRegion] = useState('all');
-  const [catGenre, setCatGenre] = useState('all');
-  const [catItems, setCatItems] = useState<MediaCardDto[]>([]);
-  const [catTotal, setCatTotal] = useState(0);
-  const [catLoading, setCatLoading] = useState(false);
-  const catOffsetRef = useRef(0);
-
-  // Watchlist data
-  const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
+  const [cloudHistory, setCloudHistory] = useState<WatchHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [cloudWatchlist, setCloudWatchlist] = useState<WatchlistItem[]>([]);
   const [watchlistLoading, setWatchlistLoading] = useState(false);
 
-  // Detail & episode state
   const [detail, setDetail] = useState<MediaDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [itemsResp, setItemsResp] = useState<MediaItemsResponse | null>(null);
-  const [selectedSeason, setSelectedSeason] = useState<number>(1);
-  const [episodePage, setEpisodePage] = useState<number>(1);
+  const [selectedSeason, setSelectedSeason] = useState(1);
+  const [episodePage, setEpisodePage] = useState(1);
   const [activeEpisode, setActiveEpisode] = useState<PlayableItemDto | null>(null);
   const [quarkSources, setQuarkSources] = useState<MediaSourceDto[]>([]);
   const [standardSources, setStandardSources] = useState<MediaSourceDto[]>([]);
-  const [sourceTier, setSourceTier] = useState<'quark_premium' | 'standard'>('quark_premium');
+  const [filteredOutCount, setFilteredOutCount] = useState(0);
+  const [sourceTier, setSourceTier] = useState<'quark_premium' | 'standard'>('standard');
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
   const [sourcesLoading, setSourcesLoading] = useState(false);
-
-  // Player overlay
+  const [sourcesSettled, setSourcesSettled] = useState(false);
   const [playerOpen, setPlayerOpen] = useState(false);
 
   const showToast = useCallback((msg: string, ms = 2200) => {
@@ -179,255 +188,247 @@ export function CarModePage() {
     toastTimerRef.current = window.setTimeout(() => setToastMsg(null), ms);
   }, []);
 
-  // Clock & network listeners
   useEffect(() => {
-    const tick = () => setClock(formatCarClock(new Date()));
-    tick();
-    const t = window.setInterval(tick, 15_000);
-    const onOnline = () => setOnline(true);
-    const onOffline = () => setOnline(false);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.clearInterval(t);
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
+    const clockId = window.setInterval(() => setClock(formatCarClock(new Date())), 15_000);
+    let hourTimer: number | null = null;
+    const scheduleHour = () => {
+      hourTimer = window.setTimeout(() => { setHourBucket(getCurrentHourBucket()); scheduleHour(); }, msUntilNextHour());
     };
+    scheduleHour();
+    return () => { window.clearInterval(clockId); if (hourTimer !== null) window.clearTimeout(hourTimer); };
   }, []);
 
   useEffect(() => {
-    setSearchHistory(loadSearchHistory(user?.id));
-  }, [user?.id]);
+    setHomeSeed(resolveHomeVisitSeed(scopeKey));
+    setDiscoverSeed(resolveDiscoverVisitSeed(scopeKey));
+  }, [scopeKey]);
 
-  // Load home (supports both guest and signed-in browsing)
-  const loadHome = useCallback(async () => {
-    setHomeLoading(true);
-    try {
-      const data = await api.getHome(preferences.preferred_region, preferences.preferred_locale);
-      setHomeData(data);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setLoginOpen(true);
-      } else {
-        showToast('加载首页失败，请检查网络');
-      }
-    } finally {
-      setHomeLoading(false);
-    }
-  }, [preferences.preferred_locale, preferences.preferred_region, showToast]);
+  const loadHome = useCallback(
+    async (seedOverride?: string) => {
+      setHomeLoading(true);
+      try {
+        setHomeData(await api.getHome(preferences.preferred_region, preferences.preferred_locale, seedOverride ?? homeSeed));
+      } catch { showToast('加载首页失败，请检查网络'); } finally { setHomeLoading(false); }
+    },
+    [homeSeed, preferences.preferred_locale, preferences.preferred_region, showToast],
+  );
 
-  useEffect(() => {
-    if (!authLoading && page === 'home' && !homeData) {
-      void loadHome();
-    }
-  }, [authLoading, page, homeData, loadHome]);
+  useEffect(() => { if (tab === 'home') void loadHome(homeSeed); }, [tab, homeSeed, loadHome]);
 
-  // Load watchlist
-  const loadWatchlist = useCallback(async () => {
-    if (!user) return;
-    setWatchlistLoading(true);
-    try {
-      const items = await api.getWatchlist();
-      setWatchlist(items);
-    } catch {
-      showToast('加载收藏列表失败');
-    } finally {
-      setWatchlistLoading(false);
-    }
-  }, [showToast, user]);
-
-  useEffect(() => {
-    if (user && page === 'watchlist') {
-      void loadWatchlist();
-    }
-  }, [user, page, loadWatchlist]);
-
-  // Load category catalog
-  const loadCategory = useCallback(
-    async (
-      cat: PrimaryCategoryKey,
-      opts: { sort: string; region: string; genre: string; append?: boolean },
-    ) => {
-      if (!user) return;
-      setCatLoading(true);
-      const offset = opts.append ? catOffsetRef.current : 0;
+  const loadDiscover = useCallback(
+    async (opts: { cat: CatalogCategoryKey; sort: string; region: string; genre: string; seed?: string; append?: boolean }) => {
+      setDiscoverLoading(true);
+      const offset = opts.append ? discoverOffsetRef.current : 0;
       try {
         const res = await api.getCatalog({
-          category: cat,
+          category: opts.cat === 'all' ? undefined : opts.cat,
           sort: opts.sort,
           region: opts.region,
           genre: opts.genre,
+          seed: opts.sort === 'popularity' ? (opts.seed ?? discoverSeed) : undefined,
           limit: 24,
           offset,
         });
         const incoming = res.items ?? [];
-        setCatItems((prev) => (opts.append ? [...prev, ...incoming] : incoming));
-        setCatTotal(res.total ?? incoming.length);
-        catOffsetRef.current = offset + incoming.length;
-      } catch {
-        showToast('加载分类片单失败');
-      } finally {
-        setCatLoading(false);
-      }
+        setDiscoverItems((prev) => (opts.append ? [...prev, ...incoming] : incoming));
+        setDiscoverTotal(res.total ?? incoming.length);
+        discoverOffsetRef.current = offset + incoming.length;
+      } catch { showToast('加载片库失败，请稍后重试'); } finally { setDiscoverLoading(false); }
     },
-    [showToast, user],
+    [discoverSeed, showToast],
   );
 
   useEffect(() => {
-    if (user && page === 'cat') {
-      catOffsetRef.current = 0;
-      void loadCategory(activeCat, {
-        sort: catSort,
-        region: catRegion,
-        genre: catGenre,
-        append: false,
-      });
-    }
-  }, [user, page, activeCat, catSort, catRegion, catGenre, loadCategory]);
+    if (tab !== 'discover') return;
+    discoverOffsetRef.current = 0;
+    void loadDiscover({ cat: discoverCat, sort: discoverSort, region: discoverRegion, genre: discoverGenre, seed: discoverSeed });
+  }, [tab, discoverCat, discoverSort, discoverRegion, discoverGenre, discoverSeed, loadDiscover]);
 
-  // Auto-load more category items when scrolling near bottom
   useEffect(() => {
     const stage = stageRef.current;
-    if (!stage || page !== 'cat') return;
+    if (!stage || tab !== 'discover') return;
     const onScroll = () => {
-      if (catLoading || catItems.length >= catTotal) return;
-      if (stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 260) {
-        void loadCategory(activeCat, {
-          sort: catSort,
-          region: catRegion,
-          genre: catGenre,
-          append: true,
-        });
+      if (discoverLoading || discoverItems.length >= discoverTotal) return;
+      if (stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 280) {
+        void loadDiscover({ cat: discoverCat, sort: discoverSort, region: discoverRegion, genre: discoverGenre, append: true });
       }
     };
     stage.addEventListener('scroll', onScroll, { passive: true });
     return () => stage.removeEventListener('scroll', onScroll);
-  }, [activeCat, catGenre, catItems.length, catLoading, catRegion, catSort, catTotal, loadCategory, page]);
+  }, [discoverCat, discoverGenre, discoverItems.length, discoverLoading, discoverRegion, discoverSort, discoverTotal, loadDiscover, tab]);
 
-  // Execute search
+  useEffect(() => {
+    if (tab !== 'search') return;
+    let active = true;
+    setHotLoading(true);
+    api.getCatalog({ limit: 48, seed: hotSeed })
+      .then((res) => {
+        if (!active) return;
+        const titles = (res.items ?? []).map((item) => item.title);
+        setHotTerms(pickRandomHotSearchTerms(titles.length > 0 ? titles : DEFAULT_HOT_SEARCH_TERMS, 12));
+      })
+      .catch(() => { if (active) setHotTerms(pickRandomHotSearchTerms(DEFAULT_HOT_SEARCH_TERMS, 12)); })
+      .finally(() => { if (active) setHotLoading(false); });
+    return () => { active = false; };
+  }, [tab, hotSeed]);
+
+  const loadHistory = useCallback(async () => {
+    if (!user) return;
+    setHistoryLoading(true);
+    try { setCloudHistory(await api.getHistory(60)); } catch { showToast('加载观看历史失败'); } finally { setHistoryLoading(false); }
+  }, [showToast, user]);
+
+  const loadWatchlist = useCallback(async () => {
+    if (!user) return;
+    setWatchlistLoading(true);
+    try { setCloudWatchlist(await api.getWatchlist()); } catch { showToast('加载收藏列表失败'); } finally { setWatchlistLoading(false); }
+  }, [showToast, user]);
+
+  useEffect(() => {
+    if (tab === 'history' && user) void loadHistory();
+    if (tab === 'watchlist' && user) void loadWatchlist();
+  }, [tab, user, loadHistory, loadWatchlist]);
+
   const runSearch = useCallback(
     async (term: string) => {
       const q = term.trim();
       if (!q) return;
-      if (!user) {
-        setLoginOpen(true);
-        return;
-      }
       setSearchQuery(q);
       setSearchExecutedQuery(q);
-      setSearchHistory((prev) => addSearchHistoryTerm(q, prev, user.id));
+      recordSearch(q);
+      const seq = ++searchSeqRef.current;
+      setSearchError(null);
       setSearchLoading(true);
       try {
         const res = await api.search({ q, locale: preferences.preferred_locale });
-        setSearchResults(res.items ?? []);
-      } catch {
-        showToast('搜索失败，请重试');
+        if (searchSeqRef.current === seq) {
+          setSearchResults(res.items ?? []);
+          refreshSearchHistory();
+        }
+      } catch (err) {
+        if (searchSeqRef.current === seq) setSearchError(err);
       } finally {
-        setSearchLoading(false);
+        if (searchSeqRef.current === seq) setSearchLoading(false);
       }
     },
-    [preferences.preferred_locale, showToast, user],
+    [preferences.preferred_locale, recordSearch, refreshSearchHistory],
   );
 
-  // Load sources for active episode
+  const startVoiceSearch = useCallback(() => {
+    const Ctor = getSpeechCtor();
+    if (!Ctor || voiceListening) return;
+    try {
+      const rec = new Ctor();
+      rec.lang = 'zh-CN';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setVoiceListening(true);
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) void runSearch(transcript);
+      };
+      rec.onerror = () => setVoiceListening(false);
+      rec.onend = () => setVoiceListening(false);
+      rec.start();
+    } catch { setVoiceListening(false); }
+  }, [runSearch, voiceListening]);
+
+  const applyFilteredSources = useCallback(
+    (res: Parameters<typeof filterCarSourcesResponse>[0]) => {
+      const filtered = filterCarSourcesResponse(res);
+      setQuarkSources(filtered.quarkSources);
+      setStandardSources(filtered.standardSources);
+      setFilteredOutCount(filtered.filteredOutCount);
+
+      const pick =
+        !user && !sharedQuark.enabled
+          ? pickGuestDefaultSource(filtered.quarkSources, filtered.standardSources)
+          : filtered.quarkSources[0] ?? filtered.standardSources[0];
+      if (pick) {
+        setSourceTier(pick.source_tier === 'quark_premium' ? 'quark_premium' : 'standard');
+        setSelectedSourceId(pick.id);
+      } else {
+        setSelectedSourceId(null);
+      }
+    },
+    [sharedQuark.enabled, user],
+  );
+
   const loadItemSources = useCallback(
     async (itemId: string, refresh = false) => {
       setSourcesLoading(true);
-      try {
-        const res = await api.getItemSources(itemId, refresh);
-        const qList = res.quark_sources ?? [];
-        const sList = res.standard_sources ?? [];
-        setQuarkSources(qList);
-        setStandardSources(sList);
-        if (qList.length > 0) {
-          setSourceTier('quark_premium');
-          setSelectedSourceId(qList[0].id);
-        } else if (sList.length > 0) {
-          setSourceTier('standard');
-          setSelectedSourceId(sList[0].id);
-        } else {
-          setSelectedSourceId(null);
-        }
-      } catch {
-        setQuarkSources([]);
-        setStandardSources([]);
-        setSelectedSourceId(null);
-      } finally {
-        setSourcesLoading(false);
-      }
+      setSourcesSettled(false);
+      try { applyFilteredSources(await api.getItemSources(itemId, refresh)); }
+      catch { setQuarkSources([]); setStandardSources([]); setFilteredOutCount(0); setSelectedSourceId(null); }
+      finally { setSourcesLoading(false); setSourcesSettled(true); }
     },
-    [],
+    [applyFilteredSources],
   );
 
-  // Open detail view for any media item
+  // Single-roundtrip ?bundle=true detail fetch
   const openDetail = useCallback(
     async (mediaId: string, preferredItemId?: string | null) => {
-      if (!user) {
-        setLoginOpen(true);
-        return;
-      }
-      if (page !== 'detail') setPrevPage(page);
-      setPage('detail');
+      if (tab !== 'detail') setPrevTab(tab);
+      setTab('detail');
       setDetailLoading(true);
       setDetail(null);
       setItemsResp(null);
       setActiveEpisode(null);
       setQuarkSources([]);
       setStandardSources([]);
+      setFilteredOutCount(0);
       setSelectedSourceId(null);
+      setSourcesLoading(true);
+      setSourcesSettled(false);
       stageRef.current?.scrollTo({ top: 0 });
 
       try {
-        const [d, items] = await Promise.all([
-          api.getMediaDetail(mediaId, preferences.preferred_locale),
-          api.getMediaItems(mediaId, {
-            page: 1,
-            page_size: 50,
-            order: 'asc',
-            locate_item_id: preferredItemId ?? undefined,
-          }),
-        ]);
-        setDetail(d);
-        setItemsResp(items);
-        const requestedSeason =
-          items.pagination?.season_number ??
-          (items.seasons.length > 0 ? items.seasons[0].season_number : 0);
-        setEpisodePage(items.pagination?.page ?? 1);
+        const bundled = await api.getMediaDetail(mediaId, preferences.preferred_locale, { bundle: true });
+        setDetail(bundled);
 
-        const resolved = resolveCarDetailEpisodes(d, items, requestedSeason, preferredItemId);
+        let items = bundled.initial_items ?? null;
+        const missingTarget =
+          !items ||
+          (Boolean(preferredItemId) &&
+            !(items.seasons ?? []).some((s) => s.items.some((i) => i.id === preferredItemId)) &&
+            !(items.specials ?? []).some((i) => i.id === preferredItemId));
+        if (missingTarget) {
+          items = await api.getMediaItems(mediaId, { page: 1, page_size: 50, order: 'asc', locate_item_id: preferredItemId ?? undefined });
+        }
+        setItemsResp(items);
+
+        const reqSeason = items?.pagination?.season_number ?? (items && items.seasons.length > 0 ? items.seasons[0].season_number : 0);
+        setEpisodePage(items?.pagination?.page ?? 1);
+        const resolved = resolveCarDetailEpisodes(bundled, items, reqSeason, preferredItemId);
         setSelectedSeason(resolved.resolvedSeason);
         setActiveEpisode(resolved.initialEpisode);
+
         if (resolved.initialEpisode) {
-          void loadItemSources(resolved.initialEpisode.id, false);
+          const bundledSrc = bundled.initial_sources?.item_id === resolved.initialEpisode.id ? bundled.initial_sources : null;
+          if (bundledSrc) {
+            applyFilteredSources(bundledSrc);
+            setSourcesLoading(false);
+            setSourcesSettled(true);
+          } else {
+            void loadItemSources(resolved.initialEpisode.id, false);
+          }
+        } else {
+          setSourcesLoading(false);
+          setSourcesSettled(true);
         }
       } catch {
+        setSourcesLoading(false);
+        setSourcesSettled(true);
         showToast('加载影片详情失败');
-      } finally {
-        setDetailLoading(false);
-      }
+      } finally { setDetailLoading(false); }
     },
-    [loadItemSources, page, preferences.preferred_locale, showToast, user],
+    [applyFilteredSources, loadItemSources, preferences.preferred_locale, showToast, tab],
   );
 
-  // Auto-recheck once after background PanSou hydration if initial probe returned 0 Quark sources
-  useEffect(() => {
-    if (page !== 'detail' || !activeEpisode || sourcesLoading || quarkSources.length > 0) return;
-    const t = window.setTimeout(() => {
-      void loadItemSources(activeEpisode.id, false);
-    }, 4500);
-    return () => window.clearTimeout(t);
-  }, [page, activeEpisode, sourcesLoading, quarkSources.length, loadItemSources]);
-
-  // Switch season or 50-episode page inside Detail
   const loadDetailSeasonPage = useCallback(
     async (mediaId: string, season: number, pageNum: number) => {
       try {
-        const res = await api.getMediaItems(mediaId, {
-          season,
-          page: pageNum,
-          page_size: 50,
-          order: 'asc',
-        });
+        const res = await api.getMediaItems(mediaId, { season, page: pageNum, page_size: 50, order: 'asc' });
         setItemsResp(res);
         const resolved = resolveCarDetailEpisodes(detail, res, season, null);
         setSelectedSeason(resolved.resolvedSeason);
@@ -436,797 +437,602 @@ export function CarModePage() {
           setActiveEpisode(resolved.initialEpisode);
           void loadItemSources(resolved.initialEpisode.id, false);
         }
-      } catch {
-        showToast('切换分集页失败');
-      }
+      } catch { showToast('切换分集失败'); }
     },
     [detail, loadItemSources, showToast],
   );
 
+  const isDetailBookmarked = useMemo(
+    () => (detail ? (user ? Boolean(detail.watchlist_status) : Boolean(guestState.watchlist[detail.id])) : false),
+    [detail, guestState.watchlist, user],
+  );
+
   const toggleDetailWatchlist = useCallback(async () => {
     if (!detail) return;
+    if (!user) {
+      if (guestState.watchlist[detail.id]) {
+        updateGuestState((prev) => removeGuestWatchlistState(prev, detail.id));
+        showToast('已取消收藏');
+      } else {
+        updateGuestState((prev) =>
+          upsertGuestWatchlistState(prev, {
+            id: detail.id, kind: detail.kind, content_category: detail.content_category,
+            title: detail.title, original_title: detail.original_title, release_year: detail.release_year,
+            overview: detail.overview, poster_url: detail.poster_url, backdrop_url: detail.backdrop_url,
+            douban_rating: detail.douban_rating, imdb_rating: detail.imdb_rating, vote_average: detail.vote_average,
+            runtime_minutes: detail.runtime_minutes, genres: detail.genres,
+            quark_source_count: detail.source_summary?.quark_count ?? 0,
+            standard_source_count: detail.source_summary?.standard_count ?? 0,
+            platforms: detail.platforms?.map((p) => p.name) ?? [],
+            main_season_count: detail.main_season_count, main_episode_count: detail.main_episode_count,
+            watchlist_status: 'want_to_watch',
+          }, 'want_to_watch'),
+        );
+        showToast('已加入本地收藏');
+      }
+      return;
+    }
     try {
       if (detail.watchlist_status) {
         await api.removeWatchlist(detail.id);
         setDetail((prev) => (prev ? { ...prev, watchlist_status: null } : prev));
-        showToast('已移出我的收藏');
+        showToast('已取消收藏');
       } else {
         await api.upsertWatchlist(detail.id, 'want_to_watch');
         setDetail((prev) => (prev ? { ...prev, watchlist_status: 'want_to_watch' } : prev));
-        showToast('已加入我的收藏');
+        showToast('已加入收藏');
       }
-    } catch {
-      showToast('更新收藏状态失败');
-    }
-  }, [detail, showToast]);
+    } catch { showToast('更新收藏失败'); }
+  }, [detail, guestState.watchlist, showToast, user]);
 
-  // Global D-pad / Keyboard spatial navigation & touch mode detector
+  // Global D-pad / Keyboard navigation
   useEffect(() => {
     const onPointer = () => setKbdMode(false);
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
+      if (document.querySelector('.zf-search-dialog[open]')) return;
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       const inInput = tag === 'input' || tag === 'textarea';
-
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        if (inInput && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
-        // Let <video> handle Left/Right seek inside player
-        if (tag === 'video' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
+        if (playerOpen || (inInput && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) return;
         setKbdMode(true);
-        if (appRef.current && runCarDomArrowNavigation(appRef.current, e.key as ArrowDirection)) {
-          e.preventDefault();
-        }
+        if (appRef.current && runCarDomArrowNavigation(appRef.current, e.key as ArrowDirection)) e.preventDefault();
         return;
       }
-
-      if (e.key === 'Tab') {
-        setKbdMode(true);
-        return;
-      }
-
-      if ((e.key === 'Escape' || e.key === 'Backspace') && !inInput) {
-        if (playerOpen) return; // CarPlayerOverlay owns Escape
-        if (diagOpen) {
-          e.preventDefault();
-          setDiagOpen(false);
-          return;
-        }
-        if (bindOpen) {
-          e.preventDefault();
-          setBindOpen(false);
-          return;
-        }
-        if (loginOpen) {
-          e.preventDefault();
-          setLoginOpen(false);
-          return;
-        }
-        if (page === 'detail') {
-          e.preventDefault();
-          setPage(prevPage);
-        }
+      if (e.key === 'Tab') return setKbdMode(true);
+      if ((e.key === 'Escape' || e.key === 'Backspace') && !inInput && !playerOpen) {
+        if (diagOpen) { e.preventDefault(); setDiagOpen(false); }
+        else if (bindOpen) { e.preventDefault(); setBindOpen(false); }
+        else if (loginOpen) { e.preventDefault(); setLoginOpen(false); }
+        else if (tab === 'detail') { e.preventDefault(); setTab(prevTab); }
       }
     };
-
     window.addEventListener('pointerdown', onPointer, { passive: true });
     window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', onPointer);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [bindOpen, diagOpen, loginOpen, page, playerOpen, prevPage]);
+    return () => { window.removeEventListener('pointerdown', onPointer); window.removeEventListener('keydown', onKeyDown); };
+  }, [bindOpen, diagOpen, loginOpen, playerOpen, prevTab, tab]);
 
   const quarkBadge = useMemo(() => computeCarQuarkBadge(cloudAccounts), [cloudAccounts]);
-
-  const currentSeasonEpisodes: PlayableItemDto[] = useMemo(
+  const continueItems: ContinueWatchingItem[] = useMemo(
+    () => (user ? (homeData?.continue_watching ?? []) : getGuestContinueWatching(guestState, 12)),
+    [guestState, homeData?.continue_watching, user],
+  );
+  const historyItems = useMemo(
+    () => dedupeWatchHistory(user ? cloudHistory : getGuestHistoryEntries(guestState)),
+    [cloudHistory, guestState, user],
+  );
+  const watchlistItems = useMemo(
+    () => (user ? cloudWatchlist : getGuestWatchlistItems(guestState)),
+    [cloudWatchlist, guestState, user],
+  );
+  const currentSeasonEpisodes = useMemo(
     () => resolveCarDetailEpisodes(detail, itemsResp, selectedSeason, activeEpisode?.id ?? null).episodes,
     [detail, itemsResp, selectedSeason, activeEpisode?.id],
   );
+  const sourceUiState = useMemo(
+    () => computeCarSourceUiState({
+      isSearching: detailLoading || sourcesLoading || !sourcesSettled,
+      playableCount: quarkSources.length + standardSources.length,
+      filteredOutCount,
+    }),
+    [detailLoading, filteredOutCount, quarkSources.length, sourcesLoading, sourcesSettled, standardSources.length],
+  );
 
   const displayedDetailSources = sourceTier === 'quark_premium' ? quarkSources : standardSources;
-  const catMeta = getCategoryMeta(activeCat);
-  const catGenreOptions = useMemo(() => getGenreOptionsForCategory(activeCat), [activeCat]);
+  const discoverMeta = getCategoryMeta(discoverCat);
+  const discoverGenres = useMemo(() => getGenreOptionsForCategory(discoverCat), [discoverCat]);
 
-  const selectRailPage = (nextPage: CarPageKey, cat?: PrimaryCategoryKey) => {
-    if (cat) {
-      setActiveCat(cat);
-      setCatGenre('all');
-    }
-    setPage(nextPage);
+  const switchTab = (next: CarTabKey) => {
+    setTab(next);
     stageRef.current?.scrollTo({ top: 0 });
-    if (nextPage === 'search') {
-      window.setTimeout(() => searchInputRef.current?.focus(), 60);
-    }
+    if (next === 'search') window.setTimeout(() => searchInputRef.current?.focus(), 60);
   };
+
+  const navItems: Array<{ key: CarTabKey; label: string; icon: typeof Home }> = [
+    { key: 'home', label: '首页', icon: Home },
+    { key: 'discover', label: '片库', icon: Compass },
+    { key: 'search', label: '搜索', icon: Search },
+    { key: 'history', label: '历史', icon: Clock },
+    { key: 'watchlist', label: '收藏', icon: Bookmark },
+  ];
 
   return (
     <div ref={appRef} className={`zf-car-app${kbdMode ? ' zf-car-kbd' : ''}`}>
-      {/* ── 顶部玻璃状态条：全部挤在左侧（驾驶者顺手区） ── */}
-      <header className="zf-car-statusbar">
-        <div className="zf-car-clock">{clock}</div>
-        <div className="zf-car-stat">
-          <i className={`zf-car-led${online ? '' : ' off'}`} />
-          <span>{online ? '网络正常' : '离线'}</span>
-        </div>
-        <div className="zf-car-stat zf-car-stat-user">
-          <span>{authLoading ? '读取账号…' : user ? user.display_name || user.username : '未登录'}</span>
+      <header className="zf-car-topbar" data-car-group="topbar" data-car-zone="status" data-car-group-type="row">
+        <div className="zf-car-topbar-left">
+          <span className="zf-car-clock">{clock}</span>
+          <nav className="zf-car-nav-tabs" aria-label="车机主导航">
+            {navItems.map(({ key, label, icon: Icon }) => {
+              const active = tab === key || (tab === 'detail' && prevTab === key);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  data-car-active={active ? 'true' : undefined}
+                  className={`zf-car-nav-pill${active ? ' on' : ''}`}
+                  onClick={() => switchTab(key)}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        <div
-          className="zf-car-topbar-actions"
-          data-car-group="status"
-          data-car-zone="status"
-          data-car-group-type="row"
-        >
+        <div className="zf-car-topbar-right">
+          {user && (
+            <button
+              type="button"
+              className={`zf-car-chip ${quarkBadge.tone === 'ready' ? 'qk-ready' : quarkBadge.tone === 'partial' ? 'qk-partial' : 'qk-pulse'}`}
+              onClick={() => setBindOpen(true)}
+            >
+              <Zap className="h-4 w-4" />
+              <span>{quarkBadge.label}</span>
+            </button>
+          )}
           {user ? (
-            <>
-              <button
-                type="button"
-                className={`zf-car-chip ${
-                  quarkBadge.tone === 'ready'
-                    ? 'qk-ready'
-                    : quarkBadge.tone === 'partial'
-                      ? 'qk-partial'
-                      : 'qk-pulse'
-                }`}
-                onClick={() => setBindOpen(true)}
-              >
-                <Zap className="h-4 w-4" />
-                {quarkBadge.label}
-              </button>
-              <button
-                type="button"
-                className="zf-car-chip"
-                onClick={async () => {
-                  await logout();
-                  setHomeData(null);
-                  setLoginOpen(true);
-                  showToast('已退出登录');
-                }}
-              >
-                <LogOut className="h-4 w-4" />
-                登出
-              </button>
-            </>
+            <button
+              type="button"
+              className="zf-car-chip"
+              title="点击退出登录"
+              onClick={async () => { await logout(); setCloudHistory([]); setCloudWatchlist([]); showToast('已退出登录'); }}
+            >
+              <LogOut className="h-4 w-4" />
+              <span>{user.display_name || user.username}</span>
+            </button>
           ) : (
             <button type="button" className="zf-car-chip primary" onClick={() => setLoginOpen(true)}>
               <LogIn className="h-4 w-4" />
-              登录
+              <span>登录</span>
             </button>
           )}
-
-          <button
-            type="button"
-            className="zf-car-icon-btn"
-            aria-label="车机诊断"
-            title="车机诊断"
-            onClick={() => setDiagOpen(true)}
-          >
-            <Activity className="h-5 w-5" />
+          <button type="button" className="zf-car-icon-btn" aria-label="环境检测" title="环境检测" onClick={() => setDiagOpen(true)}>
+            <Activity className="h-4 w-4" />
           </button>
-
-          <button
-            type="button"
-            className="zf-car-chip"
-            onClick={() => navigate('/')}
-            title="返回桌面网页版"
-          >
+          <button type="button" className="zf-car-chip" onClick={() => navigate('/')}>
             <Monitor className="h-4 w-4" />
-            网页版
+            <span>切换桌面版</span>
           </button>
         </div>
-
-        <div className="zf-car-grow" />
       </header>
 
-      <div className="zf-car-shell">
-        {/* ── 左侧驾驶者控制带 ── */}
-        <nav
-          className="zf-car-rail"
-          data-car-group="rail"
-          data-car-zone="rail"
-          data-car-group-type="row"
-        >
-          <button
-            type="button"
-            className={`zf-car-nav${page === 'home' ? ' on' : ''}`}
-            data-car-active={page === 'home' ? 'true' : undefined}
-            onClick={() => selectRailPage('home')}
-          >
-            <Home />
-            <span>首页</span>
-          </button>
-          <button
-            type="button"
-            className={`zf-car-nav${page === 'search' ? ' on' : ''}`}
-            data-car-active={page === 'search' ? 'true' : undefined}
-            onClick={() => selectRailPage('search')}
-          >
-            <Search />
-            <span>搜索</span>
-          </button>
-          <button
-            type="button"
-            className={`zf-car-nav${page === 'cat' && activeCat === 'movie' ? ' on' : ''}`}
-            data-car-active={page === 'cat' && activeCat === 'movie' ? 'true' : undefined}
-            onClick={() => selectRailPage('cat', 'movie')}
-          >
-            <Film />
-            <span>电影</span>
-          </button>
-          <button
-            type="button"
-            className={`zf-car-nav${page === 'cat' && activeCat === 'series' ? ' on' : ''}`}
-            data-car-active={page === 'cat' && activeCat === 'series' ? 'true' : undefined}
-            onClick={() => selectRailPage('cat', 'series')}
-          >
-            <Tv />
-            <span>剧集</span>
-          </button>
-          <button
-            type="button"
-            className={`zf-car-nav${page === 'cat' && activeCat === 'anime' ? ' on' : ''}`}
-            data-car-active={page === 'cat' && activeCat === 'anime' ? 'true' : undefined}
-            onClick={() => selectRailPage('cat', 'anime')}
-          >
-            <Smile />
-            <span>动漫</span>
-          </button>
-          <button
-            type="button"
-            className={`zf-car-nav${page === 'cat' && activeCat === 'variety' ? ' on' : ''}`}
-            data-car-active={page === 'cat' && activeCat === 'variety' ? 'true' : undefined}
-            onClick={() => selectRailPage('cat', 'variety')}
-          >
-            <Sparkles />
-            <span>综艺</span>
-          </button>
-          <button
-            type="button"
-            className={`zf-car-nav${page === 'watchlist' ? ' on' : ''}`}
-            data-car-active={page === 'watchlist' ? 'true' : undefined}
-            onClick={() => selectRailPage('watchlist')}
-          >
-            <Bookmark />
-            <span>收藏</span>
-          </button>
-        </nav>
-
-        {/* ── 右侧主内容舞台 ── */}
-        <main ref={stageRef} className="zf-car-stage">
-          {/* 1. 首页：无巨型横幅，首屏直接展示大海报行 */}
-          {page === 'home' && (
-            <section>
-              <div className="zf-car-heading">
-                <h1>选一部，慢慢看</h1>
-                <span className="zf-car-heading-brand">ZhenFlow · 车机影院</span>
-              </div>
-
-              {homeLoading && !homeData ? (
-                <div className="flex items-center gap-3 py-16 text-slate-400">
-                  <Loader2 className="h-8 w-8 animate-spin text-[#6E8EFB]" />
-                  <span>正在加载影院片单…</span>
-                </div>
-              ) : (
-                <div className="zf-car-rows">
-                  {homeData && homeData.continue_watching.length > 0 && (
-                    <div>
-                      <div className="zf-car-row-head">
-                        <h3>最近播放 · 继续观看</h3>
-                        <span>点击直接进入选集续播</span>
-                      </div>
-                      <div
-                        className="zf-car-row-track"
-                        data-car-group="home-continue"
-                        data-car-group-type="row"
-                      >
-                        {homeData.continue_watching.map((cw: ContinueWatchingItem) => (
-                          <CarPosterCard
-                            key={`${cw.media_id}-${cw.item_id}`}
-                            title={cw.title}
-                            posterUrl={cw.poster_url}
-                            badgeBottom={
-                              cw.kind === 'series'
-                                ? formatEpisodeTag(cw.kind, cw.season_number, cw.episode_number)
-                                : formatCarMediaTime(cw.position_ms / 1000)
-                            }
-                            progressPercent={cw.progress_percent}
-                            onClick={() => void openDetail(cw.media_id, cw.item_id)}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {(homeData?.sections ?? [])
-                    .filter((sec) => sec.items && sec.items.length > 0)
-                    .map((sec) => (
-                      <div key={sec.key}>
-                        <div className="zf-car-row-head">
-                          <h3>{sec.title}</h3>
-                          <span>{sec.items.length} 部</span>
-                        </div>
-                        <div
-                          className="zf-car-row-track"
-                          data-car-group={`home-${sec.key}`}
-                          data-car-group-type="row"
-                        >
-                          {sec.items.map((item) => (
-                            <CarPosterCard
-                              key={item.id}
-                              title={item.title}
-                              posterUrl={item.poster_url}
-                              rating={item.douban_rating ?? item.vote_average}
-                              hasQuark={item.quark_source_count > 0}
-                              badgeBottom={
-                                item.kind === 'series' && item.main_episode_count > 1
-                                  ? `共 ${item.main_episode_count} 集`
-                                  : item.release_year
-                                    ? String(item.release_year)
-                                    : null
-                              }
-                              onClick={() => void openDetail(item.id)}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* 2. 搜索页：主搜索按钮靠左 + 输入框吃满右侧 */}
-          {page === 'search' && (
-            <section>
-              <div className="zf-car-heading">
-                <h1>找一部想看的</h1>
-                <span className="zf-car-heading-brand">支持片名 / 导演 / 演员 / 拼音首字母</span>
-              </div>
-
-              <form
-                className="zf-car-searchbar"
-                data-car-group="car-searchbar"
-                data-car-group-type="row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void runSearch(searchQuery);
-                }}
+      <main ref={stageRef} className="zf-car-stage">
+        {tab === 'home' && (
+          <section className="zf-car-section">
+            <div className="zf-car-heading">
+              <h1>精选推荐</h1>
+              <button
+                type="button"
+                className="zf-car-btn compact"
+                disabled={homeLoading}
+                onClick={() => { const next = resolveHomeVisitSeed(scopeKey, true); setHomeSeed(next); void loadHome(next); }}
               >
-                <button type="submit" className="zf-car-btn primary" disabled={searchLoading}>
-                  {searchLoading ? <Loader2 className="h-6 w-6 animate-spin" /> : <Search className="h-6 w-6" />}
-                  搜索
+                <Shuffle className={`h-4 w-4${homeLoading ? ' animate-spin' : ''}`} />
+                <span>换一批</span>
+              </button>
+            </div>
+
+            {homeLoading && !homeData ? (
+              <div className="zf-car-loading-row"><Loader2 className="h-6 w-6 animate-spin text-amber-400" /><span>正在加载精选片单…</span></div>
+            ) : (
+              <div className="zf-car-rows">
+                {continueItems.length > 0 && (
+                  <div>
+                    <div className="zf-car-row-head"><h2>继续观看</h2><span>{continueItems.length} 部</span></div>
+                    <div className="zf-car-row-track" data-car-group="home-continue" data-car-group-type="row">
+                      {continueItems.map((cw) => (
+                        <CarPosterCard
+                          key={`${cw.media_id}-${cw.item_id}`}
+                          title={cw.title}
+                          posterUrl={cw.poster_url}
+                          badgeBottom={cw.kind === 'series' ? formatEpisodeTag(cw.kind, cw.season_number, cw.episode_number) : formatCarMediaTime(cw.position_ms / 1000)}
+                          progressPercent={cw.progress_percent}
+                          onClick={() => void openDetail(cw.media_id, cw.item_id)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(homeData?.sections ?? []).filter((s) => s.items?.length > 0).map((sec) => (
+                  <div key={sec.key}>
+                    <div className="zf-car-row-head"><h2>{sec.title}</h2><span>{sec.items.length} 部</span></div>
+                    <div className="zf-car-row-track" data-car-group={`home-${sec.key}`} data-car-group-type="row">
+                      {sec.items.map((item) => (
+                        <CarPosterCard
+                          key={item.id}
+                          title={item.title}
+                          posterUrl={item.poster_url}
+                          rating={item.douban_rating ?? item.vote_average}
+                          badgeBottom={cardBadge(item)}
+                          onClick={() => void openDetail(item.id)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === 'discover' && (
+          <section className="zf-car-section">
+            <div className="zf-car-heading">
+              <div><h1>{discoverMeta.label}</h1><span className="zf-car-heading-sub">共 {discoverTotal} 部</span></div>
+              {discoverSort === 'popularity' && (
+                <button type="button" className="zf-car-btn compact" disabled={discoverLoading} onClick={() => setDiscoverSeed(resolveDiscoverVisitSeed(scopeKey, true))}>
+                  <Shuffle className={`h-4 w-4${discoverLoading ? ' animate-spin' : ''}`} />
+                  <span>换一批</span>
                 </button>
+              )}
+            </div>
+
+            <div className="zf-car-stack-sm">
+              <div className="zf-car-chip-row" data-car-group="disc-cat" data-car-group-type="row">
+                {ALL_CATALOG_CATEGORIES.map((c) => (
+                  <button key={c.key} type="button" className={`zf-car-pill${discoverCat === c.key ? ' on' : ''}`} onClick={() => { setDiscoverCat(c.key); setDiscoverGenre('all'); }}>
+                    {c.shortLabel}
+                  </button>
+                ))}
+              </div>
+              <div className="zf-car-chip-row" data-car-group="disc-sort" data-car-group-type="row">
+                {SORT_OPTIONS.map((o) => (
+                  <button key={`s-${o.value}`} type="button" className={`zf-car-pill${discoverSort === o.value ? ' on' : ''}`} onClick={() => setDiscoverSort(o.value)}>{o.label}</button>
+                ))}
+                {REGION_OPTIONS.slice(0, 7).map((o) => (
+                  <button key={`r-${o.value}`} type="button" className={`zf-car-pill${discoverRegion === o.value ? ' on' : ''}`} onClick={() => setDiscoverRegion(o.value)}>
+                    {o.value === 'all' ? '全部地区' : o.label}
+                  </button>
+                ))}
+              </div>
+              <div className="zf-car-chip-row" data-car-group="disc-genre" data-car-group-type="row">
+                {discoverGenres.map((o) => (
+                  <button key={`g-${o.value}`} type="button" className={`zf-car-pill${discoverGenre === o.value ? ' on' : ''}`} onClick={() => setDiscoverGenre(o.value)}>
+                    {o.value === 'all' ? '全部类型' : o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <MediaPosterGrid items={discoverItems} groupId="disc-grid" onOpen={(id) => void openDetail(id)} />
+
+            <div className="zf-car-more-wrap">
+              {discoverLoading ? (
+                <div className="zf-car-loading-row"><Loader2 className="h-5 w-5 animate-spin text-amber-400" /><span>正在加载…</span></div>
+              ) : discoverItems.length < discoverTotal ? (
+                <button type="button" className="zf-car-btn compact" onClick={() => void loadDiscover({ cat: discoverCat, sort: discoverSort, region: discoverRegion, genre: discoverGenre, append: true })}>
+                  加载更多（{discoverItems.length} / {discoverTotal}）
+                </button>
+              ) : null}
+            </div>
+          </section>
+        )}
+
+        {tab === 'search' && (
+          <section className="zf-car-section">
+            <form className="zf-car-row-inline" data-car-group="car-searchbar" data-car-group-type="row" onSubmit={(e) => { e.preventDefault(); void runSearch(searchQuery); }}>
+              <div className="zf-car-search-input-wrap">
                 <input
                   ref={searchInputRef}
                   type="search"
                   className="zf-car-input"
                   inputMode="search"
                   enterKeyHint="search"
-                  placeholder="输入片名、演员或首字母（如 xjcy）后按回车"
+                  placeholder="搜索片名、演员或拼音首字母（如 xjcy）"
                   autoComplete="off"
                   spellCheck={false}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
-              </form>
-
-              <div className="zf-car-chip-row" data-car-group="car-hot" data-car-group-type="row">
-                {[...new Set([...searchHistory.slice(0, 5), ...HOT_SEARCH_TERMS])].map((term) => (
+                {searchQuery && (
                   <button
-                    key={term}
                     type="button"
-                    className={`zf-car-pill${searchExecutedQuery === term ? ' on' : ''}`}
-                    onClick={() => void runSearch(term)}
+                    className="zf-car-input-clear"
+                    aria-label="清空输入"
+                    onClick={() => { setSearchQuery(''); setSearchExecutedQuery(''); setSearchResults([]); setSearchError(null); searchInputRef.current?.focus(); }}
                   >
-                    {term}
+                    <X className="h-4 w-4" />
                   </button>
-                ))}
+                )}
               </div>
-
-              {searchExecutedQuery && (
-                <div className="zf-car-info-bar">
-                  {searchLoading
-                    ? `正在搜索「${searchExecutedQuery}」…`
-                    : `「${searchExecutedQuery}」共找到 ${searchResults.length} 部影片`}
-                </div>
+              {speechAvailable && (
+                <button type="button" className={`zf-car-btn${voiceListening ? ' amber' : ''}`} aria-label="语音输入" onClick={startVoiceSearch}>
+                  <Mic className="h-5 w-5" />
+                  <span>{voiceListening ? '聆听中…' : '语音'}</span>
+                </button>
               )}
+              <button type="submit" className="zf-car-btn primary" disabled={searchLoading}>
+                {searchLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Search className="h-5 w-5" />}
+                <span>搜索</span>
+              </button>
+            </form>
 
-              <div className="zf-car-grid" data-car-group="car-results" data-car-group-type="grid">
-                {searchResults.map((item) => (
-                  <CarPosterCard
-                    key={item.id}
-                    title={item.title}
-                    posterUrl={item.poster_url}
-                    rating={item.douban_rating ?? item.vote_average}
-                    hasQuark={item.quark_source_count > 0}
-                    badgeBottom={item.release_year ? String(item.release_year) : null}
-                    onClick={() => void openDetail(item.id)}
-                  />
+            {searchHistory.length > 0 && (
+              <div>
+                <div className="zf-car-row-head">
+                  <h2>最近搜索</h2>
+                  <button type="button" className="zf-car-text-btn" onClick={() => { void clearAllSearchHistory(); showToast('已清空搜索历史'); }}>清空</button>
+                </div>
+                <div className="zf-car-chip-row" data-car-group="search-hist" data-car-group-type="row">
+                  {searchHistory.slice(0, 10).map((term) => (
+                    <button key={`h-${term}`} type="button" className={`zf-car-pill${searchExecutedQuery === term ? ' on' : ''}`} onClick={() => void runSearch(term)}>{term}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <div className="zf-car-row-head">
+                <h2>大家都在搜</h2>
+                <button type="button" className="zf-car-text-btn" disabled={hotLoading} onClick={() => setHotSeed(generateRandomSeed())}>
+                  <Shuffle className={`h-3.5 w-3.5${hotLoading ? ' animate-spin' : ''}`} />
+                  <span>换一批</span>
+                </button>
+              </div>
+              <div className="zf-car-chip-row" data-car-group="search-hot" data-car-group-type="row">
+                {hotTerms.map((term) => (
+                  <button key={`hot-${term}`} type="button" className={`zf-car-pill${searchExecutedQuery === term ? ' on' : ''}`} onClick={() => void runSearch(term)}>{term}</button>
                 ))}
               </div>
-            </section>
-          )}
+            </div>
 
-          {/* 3. 分类页：单行紧凑筛选 + 大海报网格 + 自动懒加载 */}
-          {page === 'cat' && (
-            <section>
-              <div className="zf-car-heading">
-                <h1>{catMeta.label}</h1>
-                <span className="zf-car-heading-brand">
-                  共 {catTotal} 部 · {catMeta.tagline}
-                </span>
+            {searchError != null && !playerOpen && searchQuery.trim() === searchExecutedQuery && (
+              <div className="zf-car-empty-box">
+                <span>{searchError instanceof Error ? searchError.message : '搜索暂时失败，请稍后重试'}</span>
+                <button
+                  type="button"
+                  className="zf-car-btn compact"
+                  style={{ marginLeft: 12 }}
+                  onClick={() => void runSearch(searchExecutedQuery)}
+                >
+                  重试
+                </button>
               </div>
-
-              <div className="zf-car-cat-filters">
-                <div className="zf-car-chip-row" data-car-group="cat-sort-region" data-car-group-type="row">
-                  {SORT_OPTIONS.map((opt) => (
-                    <button
-                      key={`sort-${opt.value}`}
-                      type="button"
-                      className={`zf-car-pill${catSort === opt.value ? ' on' : ''}`}
-                      onClick={() => setCatSort(opt.value)}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                  {REGION_OPTIONS.slice(0, 6).map((opt) => (
-                    <button
-                      key={`reg-${opt.value}`}
-                      type="button"
-                      className={`zf-car-pill${catRegion === opt.value ? ' on' : ''}`}
-                      onClick={() => setCatRegion(opt.value)}
-                    >
-                      {opt.value === 'all' ? '全部地区' : opt.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="zf-car-chip-row" data-car-group="cat-genre" data-car-group-type="row">
-                  {catGenreOptions.map((opt) => (
-                    <button
-                      key={`genre-${opt.value}`}
-                      type="button"
-                      className={`zf-car-pill${catGenre === opt.value ? ' on' : ''}`}
-                      onClick={() => setCatGenre(opt.value)}
-                    >
-                      {opt.value === 'all' ? '全部类型' : opt.label}
-                    </button>
-                  ))}
-                </div>
+            )}
+            {searchExecutedQuery && searchError == null && (
+              <div className="zf-car-empty-box">
+                {searchLoading ? `正在搜索「${searchExecutedQuery}」…` : `「${searchExecutedQuery}」共找到 ${searchResults.length} 部影片`}
               </div>
+            )}
+            {searchResults.length > 0 && <MediaPosterGrid items={searchResults} groupId="search-results" onOpen={(id) => void openDetail(id)} />}
+          </section>
+        )}
 
-              <div className="zf-car-grid" data-car-group="car-catgrid" data-car-group-type="grid">
-                {catItems.map((item) => (
+        {tab === 'history' && (
+          <section className="zf-car-section">
+            <div className="zf-car-heading">
+              <div><h1>观看历史</h1><span className="zf-car-heading-sub">{user ? `共 ${historyItems.length} 部` : `本地记录 ${historyItems.length} 部`}</span></div>
+              {user && historyItems.length > 0 && (
+                <button type="button" className="zf-car-btn compact" onClick={async () => { await api.clearHistory(); setCloudHistory([]); showToast('已清空观看历史'); }}>清空历史</button>
+              )}
+            </div>
+            {!user && (
+              <div className="zf-car-guest-banner">
+                <span>登录后可长期保留观看历史与播放进度</span>
+                <button type="button" className="zf-car-btn primary compact" onClick={() => setLoginOpen(true)}><LogIn className="h-4 w-4" /><span>登录账号</span></button>
+              </div>
+            )}
+            {historyLoading ? (
+              <div className="zf-car-loading-row"><Loader2 className="h-6 w-6 animate-spin text-amber-400" /><span>正在加载观看历史…</span></div>
+            ) : historyItems.length === 0 ? (
+              <div className="zf-car-empty-box">暂无观看历史，播放任意影片后会记录在这里</div>
+            ) : (
+              <div className="zf-car-grid" data-car-group="car-history" data-car-group-type="grid">
+                {historyItems.map((entry) => (
                   <CarPosterCard
-                    key={item.id}
-                    title={item.title}
-                    posterUrl={item.poster_url}
-                    rating={item.douban_rating ?? item.vote_average}
-                    hasQuark={item.quark_source_count > 0}
+                    key={entry.media_id}
+                    title={entry.media_title}
+                    posterUrl={entry.poster_url}
                     badgeBottom={
-                      item.kind === 'series' && item.main_episode_count > 1
-                        ? `共 ${item.main_episode_count} 集`
-                        : item.release_year
-                          ? String(item.release_year)
-                          : null
+                      entry.kind === 'series'
+                        ? `${formatEpisodeTag(entry.kind, entry.season_number, entry.episode_number)} · ${formatCarMediaTime(entry.position_ms / 1000)}`
+                        : `已看 ${formatCarMediaTime(entry.position_ms / 1000)}`
                     }
-                    onClick={() => void openDetail(item.id)}
+                    progressPercent={entry.duration_ms && entry.duration_ms > 0 ? (entry.position_ms / entry.duration_ms) * 100 : 0}
+                    onClick={() => void openDetail(entry.media_id, entry.item_id)}
                   />
                 ))}
               </div>
+            )}
+          </section>
+        )}
 
-              <div className="zf-car-more-wrap" data-car-group="car-catmore" data-car-group-type="row">
-                {catLoading ? (
-                  <div className="flex items-center gap-3 text-slate-400">
-                    <Loader2 className="h-6 w-6 animate-spin text-[#6E8EFB]" />
-                    <span>加载中…</span>
-                  </div>
-                ) : catItems.length < catTotal ? (
-                  <button
-                    type="button"
-                    className="zf-car-btn"
-                    onClick={() =>
-                      void loadCategory(activeCat, {
-                        sort: catSort,
-                        region: catRegion,
-                        genre: catGenre,
-                        append: true,
-                      })
-                    }
-                  >
-                    加载更多（已显示 {catItems.length} / {catTotal}）
-                  </button>
-                ) : null}
+        {tab === 'watchlist' && (
+          <section className="zf-car-section">
+            <div className="zf-car-heading">
+              <div><h1>我的收藏</h1><span className="zf-car-heading-sub">共 {watchlistItems.length} 部</span></div>
+            </div>
+            {!user && (
+              <div className="zf-car-guest-banner">
+                <span>当前使用本地收藏，登录后可永久保存收藏列表</span>
+                <button type="button" className="zf-car-btn primary compact" onClick={() => setLoginOpen(true)}><LogIn className="h-4 w-4" /><span>登录账号</span></button>
               </div>
-            </section>
-          )}
+            )}
+            {watchlistLoading ? (
+              <div className="zf-car-loading-row"><Loader2 className="h-6 w-6 animate-spin text-amber-400" /><span>正在加载收藏…</span></div>
+            ) : watchlistItems.length === 0 ? (
+              <div className="zf-car-empty-box">暂无收藏影片，打开任意影片点击收藏即可添加</div>
+            ) : (
+              <MediaPosterGrid items={watchlistItems} groupId="car-watchlist" onOpen={(id) => void openDetail(id)} />
+            )}
+          </section>
+        )}
 
-          {/* 4. 我的收藏 */}
-          {page === 'watchlist' && (
-            <section>
-              <div className="zf-car-heading">
-                <h1>我的收藏</h1>
-                <span className="zf-car-heading-brand">全端云同步 · 共 {watchlist.length} 部</span>
-              </div>
-
-              {watchlistLoading ? (
-                <div className="flex items-center gap-3 py-12 text-slate-400">
-                  <Loader2 className="h-7 w-7 animate-spin text-[#6E8EFB]" />
-                  <span>加载收藏片单…</span>
-                </div>
-              ) : watchlist.length === 0 ? (
-                <div className="zf-car-info-bar">还没有收藏影片，打开任意影片点击收藏即可同步到这里</div>
-              ) : (
-                <div className="zf-car-grid" data-car-group="car-watchlist" data-car-group-type="grid">
-                  {watchlist.map((item) => (
-                    <CarPosterCard
-                      key={item.id}
-                      title={item.title}
-                      posterUrl={item.poster_url}
-                      rating={item.douban_rating ?? item.vote_average}
-                      hasQuark={item.quark_source_count > 0}
-                      badgeBottom={item.release_year ? String(item.release_year) : null}
-                      onClick={() => void openDetail(item.id)}
+        {tab === 'detail' && (
+          <section className="zf-car-stack">
+            {detailLoading || !detail ? (
+              <div className="zf-car-loading-row"><Loader2 className="h-6 w-6 animate-spin text-amber-400" /><span>正在加载影片详情…</span></div>
+            ) : (
+              <>
+                <div className="zf-car-detail-head">
+                  <div className="zf-car-detail-poster">
+                    <ResilientImage
+                      candidates={buildImageCandidates(detail.poster_url, null, 240)}
+                      alt={detail.title}
+                      className="zf-car-poster-img"
+                      fallback={<div className="zf-car-poster-fallback">{detail.title}</div>}
                     />
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* 5. 选集详情页 */}
-          {page === 'detail' && (
-            <section className="zf-car-detail">
-              {detailLoading || !detail ? (
-                <div className="flex items-center gap-3 py-16 text-slate-400">
-                  <Loader2 className="h-8 w-8 animate-spin text-[#6E8EFB]" />
-                  <span>正在加载影片与片源信息…</span>
-                </div>
-              ) : (
-                <>
-                  <div className="zf-car-detail-head">
-                    <div className="zf-car-detail-poster">
-                      <ResilientImage
-                        candidates={buildImageCandidates(detail.poster_url, null, 240)}
-                        alt={detail.title}
-                        className="h-full w-full object-cover"
-                        fallback={null}
-                      />
-                    </div>
-                    <div className="zf-car-detail-meta">
-                      <h2>{detail.title}</h2>
-                      <div className="zf-car-detail-sub">
-                        {[
-                          detail.release_year,
-                          detail.douban_rating ? `豆瓣 ${detail.douban_rating.toFixed(1)}` : null,
-                          detail.genres.slice(0, 3).join(' / '),
-                          detail.kind === 'series' && detail.main_episode_count > 1
-                            ? `共 ${detail.main_episode_count} 集`
-                            : detail.runtime_minutes
-                              ? `${detail.runtime_minutes} 分钟`
-                              : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </div>
-                      <div
-                        className="zf-car-detail-actions"
-                        data-car-group="detail-head"
-                        data-car-group-type="row"
-                      >
-                        <button
-                          type="button"
-                          className="zf-car-btn primary"
-                          disabled={!activeEpisode}
-                          onClick={() => setPlayerOpen(true)}
-                        >
-                          <Play className="h-6 w-6 fill-white" />
-                          {detail.continue_state
-                            ? `继续播放 ${
-                                detail.kind === 'series'
-                                  ? formatEpisodeTag(
-                                      detail.kind,
-                                      detail.continue_state.season_number,
-                                      detail.continue_state.episode_number,
-                                    )
-                                  : formatCarMediaTime(detail.continue_state.position_ms / 1000)
-                              }`
-                            : '立即播放'}
-                        </button>
-                        <button
-                          type="button"
-                          className="zf-car-btn"
-                          onClick={() => void toggleDetailWatchlist()}
-                        >
-                          {detail.watchlist_status ? (
-                            <BookmarkCheck className="h-6 w-6 text-emerald-400" />
-                          ) : (
-                            <Bookmark className="h-6 w-6" />
-                          )}
-                          {detail.watchlist_status ? '已收藏' : '收藏'}
-                        </button>
-                        <button
-                          type="button"
-                          className="zf-car-btn"
-                          onClick={() => setPage(prevPage)}
-                        >
-                          <ArrowLeft className="h-6 w-6" />
-                          返回
-                        </button>
-                      </div>
-                    </div>
                   </div>
-
-                  {/* 双层选源条：夸克直连 vs 稳定线路 */}
-                  <div className="zf-car-lines-row">
-                    <div
-                      className="zf-car-seg-tabs"
-                      data-car-group="detail-tabs"
-                      data-car-group-type="row"
-                    >
-                      <button
-                        type="button"
-                        className={`zf-car-seg-tab quark${sourceTier === 'quark_premium' ? ' on' : ''}`}
-                        onClick={() => {
-                          setSourceTier('quark_premium');
-                          if (quarkSources[0]) setSelectedSourceId(quarkSources[0].id);
-                        }}
-                      >
-                        💎 夸克直连 ({quarkSources.length})
-                      </button>
-                      <button
-                        type="button"
-                        className={`zf-car-seg-tab${sourceTier === 'standard' ? ' on' : ''}`}
-                        onClick={() => {
-                          setSourceTier('standard');
-                          if (standardSources[0]) setSelectedSourceId(standardSources[0].id);
-                        }}
-                      >
-                        ⚡ 稳定线路 ({standardSources.length})
-                      </button>
-                      {activeEpisode && (
-                        <button
-                          type="button"
-                          className="zf-car-seg-tab"
-                          disabled={sourcesLoading}
-                          onClick={() => void loadItemSources(activeEpisode.id, true)}
-                        >
-                          <RefreshCw className={`inline h-4 w-4${sourcesLoading ? ' animate-spin' : ''}`} />{' '}
-                          刷新
-                        </button>
-                      )}
+                  <div className="zf-car-detail-meta">
+                    <h1>{detail.title}</h1>
+                    <div className="zf-car-detail-sub">
+                      {[
+                        detail.release_year,
+                        detail.douban_rating ? `豆瓣 ${detail.douban_rating.toFixed(1)}` : null,
+                        detail.genres.slice(0, 3).join(' / '),
+                        detail.kind === 'series' && detail.main_episode_count > 1
+                          ? `共 ${detail.main_episode_count} 集`
+                          : detail.runtime_minutes
+                            ? `${detail.runtime_minutes} 分钟`
+                            : null,
+                      ].filter(Boolean).join(' · ')}
                     </div>
-
-                    <div
-                      className="zf-car-chip-row"
-                      style={{ flex: '1 1 0', paddingBottom: 0 }}
-                      data-car-group="detail-lines"
-                      data-car-group-type="row"
-                    >
-                      {sourcesLoading ? (
-                        <span style={{ color: 'var(--car-muted)', fontSize: 18 }}>正在探测片源…</span>
-                      ) : displayedDetailSources.length === 0 ? (
-                        <span style={{ color: 'var(--car-muted)', fontSize: 18 }}>
-                          该分类暂无线路，可切换到另一线路或点刷新
-                        </span>
-                      ) : (
-                        displayedDetailSources.map((src, idx) => {
-                          const pill = formatCarSourcePill(src, idx);
-                          const isOn = selectedSourceId === src.id;
-                          return (
-                            <button
-                              key={src.id}
-                              type="button"
-                              data-car-active={isOn ? 'true' : undefined}
-                              className={`zf-car-pill${src.source_tier === 'quark_premium' ? ' quark' : ''}${isOn ? ' on' : ''}`}
-                              onClick={() => setSelectedSourceId(src.id)}
-                            >
-                              <span>{pill.title}</span>
-                              {pill.meta && <small>{pill.meta}</small>}
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-
-                  {/* 多季切换 + 番外 + 50 集分页标签 */}
-                  {itemsResp &&
-                    (itemsResp.seasons.length > 1 ||
-                      (itemsResp.pagination?.specials_count ?? 0) > 0 && itemsResp.seasons.length > 0 ||
-                      (itemsResp.pagination?.total_pages ?? 1) > 1) && (
-                      <div className="zf-car-chip-row" data-car-group="detail-pages" data-car-group-type="row">
-                        {itemsResp.seasons.length > 1 &&
-                          itemsResp.seasons.map((s) => (
-                            <button
-                              key={`season-${s.season_number}`}
-                              type="button"
-                              className={`zf-car-pill${selectedSeason === s.season_number ? ' on' : ''}`}
-                              onClick={() => void loadDetailSeasonPage(detail.id, s.season_number, 1)}
-                            >
-                              {s.title || `第 ${s.season_number} 季`}
-                            </button>
-                          ))}
-                        {(itemsResp.pagination?.specials_count ?? 0) > 0 && itemsResp.seasons.length > 0 && (
-                          <button
-                            key="season-0"
-                            type="button"
-                            className={`zf-car-pill${selectedSeason === 0 ? ' on' : ''}`}
-                            onClick={() => void loadDetailSeasonPage(detail.id, 0, 1)}
-                          >
-                            番外 / 特别篇 ({itemsResp.pagination?.specials_count})
-                          </button>
-                        )}
-                        {itemsResp.pagination &&
-                          itemsResp.pagination.total_pages > 1 &&
-                          Array.from({ length: itemsResp.pagination.total_pages }, (_, idx) => {
-                            const p = idx + 1;
-                            const start = idx * itemsResp.pagination!.page_size + 1;
-                            const end = Math.min(
-                              itemsResp.pagination!.total_items,
-                              (idx + 1) * itemsResp.pagination!.page_size,
-                            );
-                            return (
-                              <button
-                                key={`page-${p}`}
-                                type="button"
-                                className={`zf-car-pill${episodePage === p ? ' on' : ''}`}
-                                onClick={() => void loadDetailSeasonPage(detail.id, selectedSeason, p)}
-                              >
-                                {start}–{end} 集
-                              </button>
-                            );
-                          })}
-                      </div>
-                    )}
-
-                  {/* 选集矩阵（点击直接拉起 3:7 车机播放器） */}
-                  <div className="zf-car-eps-head">
-                    <span>
-                      {detail.kind === 'series'
-                        ? `选集列表（共 ${itemsResp?.pagination?.total_items ?? currentSeasonEpisodes.length} 集）`
-                        : '正片'}
-                    </span>
-                    <span>
-                      {detail.kind === 'series'
-                        ? '点击任意一集立即进入 3:7 车机播放'
-                        : '点击下方立即进入 3:7 车机播放'}
-                    </span>
-                  </div>
-
-                  {currentSeasonEpisodes.length === 0 ? (
-                    <div className="zf-car-empty-eps">
-                      <span>暂未获取到可播分集</span>
+                    {detail.overview && <p className="zf-car-detail-overview">{detail.overview}</p>}
+                    <div className="zf-car-wrap-row" style={{ marginTop: 10 }} data-car-group="detail-head" data-car-group-type="row">
                       <button
                         type="button"
-                        className="zf-car-btn"
-                        onClick={() => void openDetail(detail.id, activeEpisode?.id ?? null)}
-                      >
-                        <RefreshCw className="h-5 w-5" />
-                        重新加载
-                      </button>
-                    </div>
-                  ) : detail.kind === 'movie' && currentSeasonEpisodes.length === 1 ? (
-                    <div className="zf-car-movie-play-row" data-car-group="detail-eps" data-car-group-type="row">
-                      <button
-                        type="button"
-                        data-car-active="true"
-                        className="zf-car-ep-btn on zf-car-movie-ep-btn"
-                        onClick={() => {
-                          setActiveEpisode(currentSeasonEpisodes[0]);
-                          setPlayerOpen(true);
-                        }}
+                        className="zf-car-btn primary"
+                        disabled={!activeEpisode || sourceUiState.kind === 'incompatible'}
+                        onClick={() => setPlayerOpen(true)}
                       >
                         <Play className="h-5 w-5 fill-white" />
                         <span>
                           {detail.continue_state
-                            ? `继续播放正片 · ${formatCarMediaTime(detail.continue_state.position_ms / 1000)}`
-                            : `立即播放正片 · ${detail.title}`}
+                            ? `继续播放 ${detail.kind === 'series' ? formatEpisodeTag(detail.kind, detail.continue_state.season_number, detail.continue_state.episode_number) : formatCarMediaTime(detail.continue_state.position_ms / 1000)}`
+                            : '立即播放'}
                         </span>
                       </button>
+                      <button type="button" className="zf-car-btn" onClick={() => void toggleDetailWatchlist()}>
+                        {isDetailBookmarked ? <BookmarkCheck className="h-5 w-5 text-emerald-400" /> : <Bookmark className="h-5 w-5" />}
+                        <span>{isDetailBookmarked ? '已收藏' : '收藏'}</span>
+                      </button>
+                      <button type="button" className="zf-car-btn" onClick={() => setTab(prevTab)}>
+                        <ArrowLeft className="h-5 w-5" />
+                        <span>返回</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="zf-car-sources-bar">
+                  {sourceUiState.kind === 'searching' ? (
+                    <div className="zf-car-source-searching" role="status">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                      <span>{sourceUiState.message}</span>
+                    </div>
+                  ) : sourceUiState.kind === 'incompatible' || sourceUiState.kind === 'empty' ? (
+                    <div className="zf-car-source-warn" role="status">
+                      <AlertTriangle className="h-5 w-5 flex-shrink-0" />
+                      <span>{sourceUiState.message}</span>
+                      {activeEpisode && (
+                        <button type="button" className="zf-car-btn compact" onClick={() => void loadItemSources(activeEpisode.id, true)}>
+                          <RefreshCw className="h-4 w-4" />
+                          <span>重新搜索</span>
+                        </button>
+                      )}
                     </div>
                   ) : (
+                    <div className="zf-car-lines-row">
+                      <div className="zf-car-seg-tabs" data-car-group="detail-tabs" data-car-group-type="row">
+                        <button
+                          type="button"
+                          className={`zf-car-seg-tab quark${sourceTier === 'quark_premium' ? ' on' : ''}`}
+                          onClick={() => { setSourceTier('quark_premium'); if (quarkSources[0]) setSelectedSourceId(quarkSources[0].id); }}
+                        >
+                          夸克高清 ({quarkSources.length})
+                        </button>
+                        <button
+                          type="button"
+                          className={`zf-car-seg-tab${sourceTier === 'standard' ? ' on' : ''}`}
+                          onClick={() => { setSourceTier('standard'); if (standardSources[0]) setSelectedSourceId(standardSources[0].id); }}
+                        >
+                          标准线路 ({standardSources.length})
+                        </button>
+                        {activeEpisode && (
+                          <button type="button" className="zf-car-seg-tab" disabled={sourcesLoading} onClick={() => void loadItemSources(activeEpisode.id, true)}>
+                            <RefreshCw className={`h-4 w-4${sourcesLoading ? ' animate-spin' : ''}`} />
+                            <span>刷新</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="zf-car-chip-row zf-car-lines-pills" data-car-group="detail-lines" data-car-group-type="row">
+                        {displayedDetailSources.length === 0 ? (
+                          <span className="zf-car-drawer-note">当前分类暂无兼容车机的线路</span>
+                        ) : (
+                          displayedDetailSources.map((src, idx) => {
+                            const pill = formatCarSourcePill(src, idx);
+                            const isOn = selectedSourceId === src.id;
+                            return (
+                              <button
+                                key={src.id}
+                                type="button"
+                                data-car-active={isOn ? 'true' : undefined}
+                                className={`zf-car-pill${src.source_tier === 'quark_premium' ? ' quark' : ''}${isOn ? ' on' : ''}`}
+                                onClick={() => setSelectedSourceId(src.id)}
+                              >
+                                <span>{pill.title}</span>
+                                {pill.meta && <small>{pill.meta}</small>}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {itemsResp && (itemsResp.seasons.length > 1 || ((itemsResp.pagination?.specials_count ?? 0) > 0 && itemsResp.seasons.length > 0) || (itemsResp.pagination?.total_pages ?? 1) > 1) && (
+                  <div className="zf-car-chip-row" data-car-group="detail-pages" data-car-group-type="row">
+                    {itemsResp.seasons.length > 1 && itemsResp.seasons.map((s) => (
+                      <button key={`s-${s.season_number}`} type="button" className={`zf-car-pill${selectedSeason === s.season_number ? ' on' : ''}`} onClick={() => void loadDetailSeasonPage(detail.id, s.season_number, 1)}>
+                        {s.title || `第 ${s.season_number} 季`}
+                      </button>
+                    ))}
+                    {(itemsResp.pagination?.specials_count ?? 0) > 0 && itemsResp.seasons.length > 0 && (
+                      <button type="button" className={`zf-car-pill${selectedSeason === 0 ? ' on' : ''}`} onClick={() => void loadDetailSeasonPage(detail.id, 0, 1)}>
+                        特别篇 ({itemsResp.pagination?.specials_count})
+                      </button>
+                    )}
+                    {itemsResp.pagination && itemsResp.pagination.total_pages > 1 && Array.from({ length: itemsResp.pagination.total_pages }, (_, idx) => {
+                      const p = idx + 1;
+                      const start = idx * itemsResp.pagination!.page_size + 1;
+                      const end = Math.min(itemsResp.pagination!.total_items, (idx + 1) * itemsResp.pagination!.page_size);
+                      return (
+                        <button key={`p-${p}`} type="button" className={`zf-car-pill${episodePage === p ? ' on' : ''}`} onClick={() => void loadDetailSeasonPage(detail.id, selectedSeason, p)}>
+                          {start}–{end} 集
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {currentSeasonEpisodes.length > 1 && (
+                  <div>
+                    <div className="zf-car-row-head">
+                      <h2>选集（共 {itemsResp?.pagination?.total_items ?? currentSeasonEpisodes.length} 集）</h2>
+                      <span>点击即播</span>
+                    </div>
                     <div className="zf-car-eps-grid" data-car-group="detail-eps" data-car-group-type="grid">
                       {currentSeasonEpisodes.map((ep) => {
                         const isOn = activeEpisode?.id === ep.id;
@@ -1236,29 +1042,21 @@ export function CarModePage() {
                             type="button"
                             data-car-active={isOn ? 'true' : undefined}
                             className={`zf-car-ep-btn${isOn ? ' on' : ''}${ep.quark_cached ? ' cached' : ''}`}
-                            onClick={() => {
-                              setActiveEpisode(ep);
-                              setPlayerOpen(true);
-                            }}
+                            onClick={() => { setActiveEpisode(ep); setPlayerOpen(true); }}
                           >
-                            {detail.kind === 'series'
-                              ? selectedSeason === 0
-                                ? ep.title || `特别篇 ${ep.episode_number}`
-                                : `第 ${ep.episode_number} 集`
-                              : ep.title || '播放正片'}
+                            {selectedSeason === 0 ? ep.title || `特别篇 ${ep.episode_number}` : `第 ${ep.episode_number} 集`}
                           </button>
                         );
                       })}
                     </div>
-                  )}
-                </>
-              )}
-            </section>
-          )}
-        </main>
-      </div>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
+      </main>
 
-      {/* 3:7 分屏零黑边车机播放器 */}
       {playerOpen && detail && activeEpisode && (
         <CarPlayerOverlay
           detail={detail}
@@ -1266,34 +1064,30 @@ export function CarModePage() {
           initialItem={activeEpisode}
           initialSourceId={selectedSourceId}
           initialTier={sourceTier}
-          onClose={() => {
-            setPlayerOpen(false);
-            void loadHome();
-          }}
+          initialQuarkSources={quarkSources}
+          initialStandardSources={standardSources}
+          initialFilteredOutCount={filteredOutCount}
+          onClose={() => { setPlayerOpen(false); if (user) { void loadHome(); if (tab === 'history') void loadHistory(); } }}
           onRequireQuarkBind={() => setBindOpen(true)}
           onEpisodeChanged={(ep) => setActiveEpisode(ep)}
           onToast={showToast}
         />
       )}
 
-      {/* 车机内登录 / 双码夸克绑定 / 硬件诊断面板 */}
       <CarLoginOverlay
         open={loginOpen}
         onClose={() => setLoginOpen(false)}
         onSuccess={() => {
           setLoginOpen(false);
-          setHomeData(null);
-          showToast('登录成功，欢迎进入 ZhenFlow 车机影院');
+          void loadHome();
+          if (tab === 'history') void loadHistory();
+          if (tab === 'watchlist') void loadWatchlist();
+          showToast('登录成功');
         }}
       />
       <CarQuarkBindOverlay open={bindOpen} onClose={() => setBindOpen(false)} />
       <CarDiagOverlay open={diagOpen} onClose={() => setDiagOpen(false)} />
-
-      {toastMsg && (
-        <div className="zf-car-toast" role="status" aria-live="polite">
-          {toastMsg}
-        </div>
-      )}
+      {toastMsg && <div className="zf-car-toast" role="status" aria-live="polite">{toastMsg}</div>}
     </div>
   );
 }

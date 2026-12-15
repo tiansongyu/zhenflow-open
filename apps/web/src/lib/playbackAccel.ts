@@ -182,6 +182,203 @@ export function isMkvSource(
   return /\.(?:mkv|avi|wmv|flv)(?=$|[^a-z0-9])/i.test(names);
 }
 
+// ============================================================================
+// Strict Car WebView Source & Variant Filter (ZERO MKV / Unplayable Formats)
+// ============================================================================
+
+export interface CarSourceLike {
+  protocol?: string | null;
+  container?: string | null;
+  format?: string | null;
+  video_codec?: string | null;
+  audio_codec?: string | null;
+  raw_source_name?: string | null;
+  clean_name?: string | null;
+  quality_label?: string | null;
+  title?: string | null;
+  probe_url?: string | null;
+  url?: string | null;
+  is_original?: boolean | null;
+}
+
+const CAR_BAD_CONTAINER_RE = /^(?:mkv|matroska|avi|wmv|flv|rmvb|rm|vob|mpe?g|m2ts|mts|ts)$/;
+const CAR_BAD_EXT_RE = /\.(?:mkv|avi|wmv|flv|rmvb|vob|mpe?g|m2ts|mts|ts)(?=$|[?#\s)\]}'"/,])/i;
+const CAR_BAD_AUDIO_FIELD_RE = /(?:truehd|dts|e-?ac-?3|ac-?3|dd\+|ddp|atmos)/i;
+const CAR_BAD_AUDIO_TEXT_RE =
+  /(?:^|[\s._\-[(\/+])(?:truehd|dts(?:-?hd)?(?:\s*ma)?|e-?ac-?3|ac-?3|dd\+|ddp[\d.]*|dolby[\s._-]*atmos)(?=$|[\s._\-\])/+])/i;
+const CAR_BAD_HDR_ALWAYS_RE = /(?:dolby[\s._-]*vision|\bdovi\b|\bdvhe\b|\bdvh1\b)/i;
+const CAR_BAD_DV_TOKEN_RE = /(?:^|[\s._\-[(\/+])dv(?=$|[\s._\-\])/+])/i;
+
+function stripUrlQueryAndHash(raw?: string | null): string {
+  if (!raw) return '';
+  return raw.split(/[?#]/, 1)[0] || '';
+}
+
+function isExplicitHlsStream(src: CarSourceLike): boolean {
+  const proto = (src.protocol || '').trim().toLowerCase();
+  if (proto === 'hls' || proto === 'm3u8') return true;
+  const urlPath = stripUrlQueryAndHash(src.url).toLowerCase();
+  const probePath = stripUrlQueryAndHash(src.probe_url).toLowerCase();
+  return urlPath.endsWith('.m3u8') || probePath.endsWith('.m3u8');
+}
+
+/**
+ * Strictly rejects sources/variants that car WebViews cannot reliably decode:
+ * - Raw containers: .mkv, .avi, .wmv, .flv, .rmvb, .vob, .mpg, .mpeg, .m2ts, .mts, raw .ts
+ * - Surround/object audio codecs: TrueHD, DTS, DTS-HD, AC3, EAC3/E-AC-3, DD+/DDP, Dolby Atmos
+ * - Unplayable HDR profiles: Dolby Vision / DoVi / DV (when not transcoded HLS)
+ *
+ * Pure predicate with zero fallback: callers must never fall back to a rejected source.
+ */
+export function isCarUnplayableSource(src: CarSourceLike): boolean {
+  const container = (src.container || '').trim().toLowerCase();
+  const format = (src.format || '').trim().toLowerCase();
+  if (CAR_BAD_CONTAINER_RE.test(container) || CAR_BAD_CONTAINER_RE.test(format)) {
+    return true;
+  }
+
+  const cleanUrl = stripUrlQueryAndHash(src.url);
+  const cleanProbeUrl = stripUrlQueryAndHash(src.probe_url);
+  const extTargets = [src.raw_source_name, src.clean_name, src.title, cleanUrl, cleanProbeUrl];
+  for (const field of extTargets) {
+    if (field && CAR_BAD_EXT_RE.test(field)) {
+      return true;
+    }
+  }
+
+  const audioCodec = (src.audio_codec || '').trim();
+  if (audioCodec && CAR_BAD_AUDIO_FIELD_RE.test(audioCodec)) {
+    return true;
+  }
+
+  const textMeta = [
+    src.raw_source_name,
+    src.clean_name,
+    src.title,
+    src.quality_label,
+    cleanUrl,
+    cleanProbeUrl,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  if (textMeta && CAR_BAD_AUDIO_TEXT_RE.test(textMeta)) {
+    return true;
+  }
+
+  const videoCodec = (src.video_codec || '').trim();
+  const hdrText = `${videoCodec} ${textMeta}`;
+  if (CAR_BAD_HDR_ALWAYS_RE.test(hdrText)) {
+    return true;
+  }
+
+  const isHls = isExplicitHlsStream(src);
+  if (!isHls && CAR_BAD_DV_TOKEN_RE.test(hdrText)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Filters a source list to strictly car-WebView-playable entries.
+ * Preserves relative priority order, is idempotent, and NEVER falls back to unplayable MKV sources.
+ */
+export function filterCarPlayableSources<T extends CarSourceLike>(sources: readonly T[]): T[] {
+  if (!sources || sources.length === 0) return [];
+  return sources.filter((src) => !isCarUnplayableSource(src));
+}
+
+/**
+ * Filters an `ItemSourcesResponse` for car WebView playback without any MKV fallback.
+ */
+export function filterCarSourcesResponse(res: ItemSourcesResponse): {
+  quarkSources: MediaSourceDto[];
+  standardSources: MediaSourceDto[];
+  preferredSourceId: string | null;
+  filteredOutCount: number;
+} {
+  const rawQuark = res.quark_sources ?? [];
+  const rawStandard = res.standard_sources ?? [];
+  const quarkSources = filterCarPlayableSources(rawQuark);
+  const standardSources = filterCarPlayableSources(rawStandard);
+  const filteredOutCount =
+    rawQuark.length - quarkSources.length + (rawStandard.length - standardSources.length);
+  const remaining = [...quarkSources, ...standardSources];
+  const preferredStillValid =
+    Boolean(res.preferred_source_id) && remaining.some((s) => s.id === res.preferred_source_id);
+  const preferredSourceId = preferredStillValid
+    ? (res.preferred_source_id ?? null)
+    : (remaining[0]?.id ?? null);
+  return { quarkSources, standardSources, preferredSourceId, filteredOutCount };
+}
+
+/**
+ * Filters resolved playback quality variants for car WebViews (excludes proxy shim & raw unplayable files).
+ */
+export function filterCarPlayableVariants(
+  variants: readonly StreamQualityVariant[] | undefined,
+): StreamQualityVariant[] {
+  if (!variants || variants.length === 0) return [];
+  return variants.filter((v) => {
+    if (v.id === 'tv_compat_proxy' || !v.url) return false;
+    const isHls = v.protocol === 'hls' || stripUrlQueryAndHash(v.url).toLowerCase().endsWith('.m3u8');
+    if (isHls) {
+      return !isCarUnplayableSource({ protocol: 'hls', url: v.url, title: v.label });
+    }
+    return (
+      !isCarUnplayableSource({
+        protocol: v.protocol,
+        url: v.url,
+        title: v.label,
+        is_original: v.is_original,
+      }) && isSafeBrowserVariant(v)
+    );
+  });
+}
+
+/**
+ * Picks the best car-safe playback variant (prefers <=1080p HLS, then any safe HLS/MP4).
+ * Returns `null` if no car-safe variant exists — NEVER falls back to an unplayable MKV stream.
+ */
+export function pickCarSafeVariant(
+  variants: readonly StreamQualityVariant[] | undefined,
+  fallbackUrl?: string | null,
+  fallbackProtocol?: string | null,
+  fallbackLabel?: string | null,
+): StreamQualityVariant | null {
+  const safe = filterCarPlayableVariants(variants);
+  if (safe.length > 0) {
+    const isHls = (v: StreamQualityVariant) =>
+      v.protocol === 'hls' || stripUrlQueryAndHash(v.url).toLowerCase().endsWith('.m3u8');
+    const hls1080 = safe
+      .filter((v) => !v.is_original && isHls(v) && (v.resolution_height ?? 0) <= 1080)
+      .sort((a, b) => (b.resolution_height ?? 0) - (a.resolution_height ?? 0));
+    if (hls1080.length > 0) return hls1080[0];
+
+    const anyHls = safe
+      .filter((v) => isHls(v))
+      .sort((a, b) => (b.resolution_height ?? 0) - (a.resolution_height ?? 0));
+    if (anyHls.length > 0) return anyHls[0];
+
+    return [...safe].sort((a, b) => (b.resolution_height ?? 0) - (a.resolution_height ?? 0))[0];
+  }
+
+  if (fallbackUrl) {
+    const candidate: StreamQualityVariant = {
+      id: 'default',
+      label: fallbackLabel || '标清',
+      protocol: fallbackProtocol || 'http_range',
+      url: fallbackUrl,
+      is_original: false,
+    };
+    const [ok] = filterCarPlayableVariants([candidate]);
+    return ok ?? null;
+  }
+
+  return null;
+}
+
 /**
  * Mobile-only source list pre-filter:
  * - On Desktop (`isMobile === false`): 100% no-op, preserving every MKV source untouched.
