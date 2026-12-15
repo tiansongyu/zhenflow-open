@@ -149,11 +149,12 @@ export function EpisodeSelector({
   }, [isServerPaged, selectedSeasonNum, sortOrder, clientRangeBuckets.length, highlightedId]);
 
   useEffect(() => {
-    activePageBtnRef.current?.scrollIntoView({
-      behavior: 'smooth',
-      inline: 'center',
-      block: 'nearest',
-    });
+    const btn = activePageBtnRef.current;
+    const container = btn?.parentElement;
+    if (!btn || !container) return;
+    // Scroll only the horizontal tab strip — never yank vertical page scroll with scrollIntoView.
+    const targetLeft = btn.offsetLeft - (container.clientWidth - btn.clientWidth) / 2;
+    container.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
   }, [pagination?.page, rangeIdx]);
 
   const isSearching = searchQuery.trim().length > 0;

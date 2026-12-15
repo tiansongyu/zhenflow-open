@@ -1,5 +1,3 @@
-import type { HomeSection } from '../types/api';
-
 export type PersistedAspectMode = 'contain' | 'cover' | 'fill' | '16:9' | '4:3' | '21:9';
 export type PersistedSubFontSize = 'sm' | 'md' | 'lg' | 'xl';
 export type PersistedSubColor = 'white' | 'amber' | 'cyan';
@@ -209,29 +207,56 @@ export const DEFAULT_HOT_SEARCH_TERMS = [
   '绝命毒师',
   '进击的巨人',
   '葬送的芙莉莲',
+  '盗梦空间',
+  '星际穿越',
+  '千与千寻',
+  '让子弹飞',
 ];
 
-export function extractHotSearchTerms(sections?: HomeSection[], limit = 10): string[] {
+function nextCryptoUnitFloat(): number {
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    return buf[0] / 0x1_0000_0000;
+  }
+  return Math.random();
+}
+
+function normalizeHotTitleDedupKey(title: string): string {
+  return title
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\s*(?:第\s*[一二三四五六七八九十百千万\d]+\s*季|Season\s*\d+|S\d+)\s*$/i, '')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Unbiased Fisher-Yates random sample of search terms with base-title deduplication
+ * (prevents multiple seasons of the same series from crowding a single random batch).
+ */
+export function pickRandomHotSearchTerms(
+  titles: readonly string[],
+  limit = 12,
+  random: () => number = nextCryptoUnitFloat,
+): string[] {
+  if (limit <= 0) return [];
+  const pool: string[] = [];
   const seen = new Set<string>();
-  const out: string[] = [];
-  for (const sec of sections ?? []) {
-    for (const item of sec.items ?? []) {
-      const title = item.title?.trim();
-      if (!title) continue;
-      const key = title.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(title);
-      if (out.length >= limit) return out;
-    }
+  for (const raw of titles) {
+    const title = raw?.trim();
+    if (!title) continue;
+    const key = normalizeHotTitleDedupKey(title) || title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pool.push(title);
   }
-  for (const fallback of DEFAULT_HOT_SEARCH_TERMS) {
-    if (out.length >= limit) break;
-    const key = fallback.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(fallback);
-    }
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const r = Math.min(0.999999999999, Math.max(0, random()));
+    const j = Math.floor(r * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
   }
-  return out;
+  return pool.slice(0, limit);
 }

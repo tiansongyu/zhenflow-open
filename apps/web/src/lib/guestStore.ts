@@ -74,6 +74,7 @@ export interface GuestMergePayload {
     source_tier?: string | null;
     updated_at: string;
   }>;
+  search_history?: string[];
   preferences?: UserPreferences;
   apply_preferences: boolean;
 }

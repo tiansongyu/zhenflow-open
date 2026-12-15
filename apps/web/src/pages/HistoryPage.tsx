@@ -177,12 +177,12 @@ export function HistoryPage() {
 
       {isGuest && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-400/25 bg-indigo-500/10 px-4 py-2.5 text-xs text-indigo-100">
-          <span>当前为游客本地观看记录，登录或注册账号后将自动合并同步至云端。</span>
+          <span>登录后可永久保留观看记录</span>
           <Link
             to="/login?redirect=%2Fhistory"
             className="rounded-lg bg-white px-3 py-1 text-[11px] font-extrabold text-[#08090C] hover:bg-slate-200"
           >
-            登录合并
+            登录
           </Link>
         </div>
       )}

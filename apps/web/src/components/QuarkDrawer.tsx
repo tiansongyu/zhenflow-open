@@ -45,6 +45,7 @@ export function QuarkDrawer() {
     quarkDrawerOpen,
     closeQuarkDrawer,
     cloudAccounts,
+    sharedQuark,
     notifyQuarkBound,
     refreshMe,
   } = useAuth();
@@ -228,18 +229,18 @@ export function QuarkDrawer() {
       if (expiredCount > 0) {
         setFeedback({
           type: 'err',
-          msg: '检测到夸克登录态已失效，请重新扫码绑定一次以恢复长期保活',
+          msg: '夸克登录已过期，请重新扫码连接',
         });
       } else {
         setFeedback({
           type: 'ok',
-          msg: '已刷新夸克会话并写回最新保活凭证（后台每 6 小时自动续期）',
+          msg: '夸克连接正常，登录状态已更新',
         });
       }
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof ApiError ? err.message : '保活刷新失败',
+        msg: err instanceof ApiError ? err.message : '刷新登录状态失败',
       });
     } finally {
       setBusy(false);
@@ -276,7 +277,7 @@ export function QuarkDrawer() {
             </div>
             <h2 className="mt-1 text-xl font-bold text-white">QuarkTV 直连与通道管理</h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
-              主推 QuarkTV 零中转 CDN 直连（0 服务器带宽），搭配 Web 通道自动转存分享片源；凭据均经 AES-256-GCM 加密托管并自动静默续期。
+              扫码绑定后可直接播放夸克高清原画片源，系统会自动保持登录有效。
             </p>
           </div>
           <button
@@ -347,6 +348,10 @@ export function QuarkDrawer() {
                 </button>
               )}
             </div>
+          ) : sharedQuark.enabled ? (
+            <span>
+              当前已默认启用<strong>全站共享夸克会员通道</strong>，可直接播放夸克原画片源；若您扫码登录自己的夸克账号，将自动覆盖默认共享通道。
+            </span>
           ) : (
             <span>
               推荐先扫 <strong>QuarkTV 直连通道</strong>（免中转高速直连），再扫 <strong>Web 转存通道</strong>（自动转存分享资源）。
@@ -369,7 +374,7 @@ export function QuarkDrawer() {
                   className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/20 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-                  立即续期
+                  刷新登录状态
                 </button>
                 <button
                   type="button"
@@ -443,7 +448,7 @@ export function QuarkDrawer() {
                     </div>}
                     <div className="mt-2 flex items-center justify-between text-[11px]">
                       <span className={isActive ? 'text-emerald-300/90' : 'text-amber-300'}>
-                        {isActive ? '自动保活已开启（6h 滚动续期）' : '登录态已失效，请重新扫码绑定'}
+                        {isActive ? '登录有效（自动保持在线）' : '登录已过期，请重新扫码'}
                       </span>
                       <span className="tabular-nums text-slate-500">
                         校验于 {formatVerifiedTime(acc.last_verified_at)}

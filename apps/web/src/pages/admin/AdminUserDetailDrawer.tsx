@@ -41,16 +41,17 @@ const PALETTE = [
 
 type DetailTab = 'profile' | 'sessions' | 'cloud' | 'history' | 'watchlist' | 'audit';
 
-function formatTime(iso?: string | null): string {
-  if (!iso) return '—';
+function formatTime(iso?: string | null, emptyLabel = '—'): string {
+  if (!iso) return emptyLabel;
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
+  if (Number.isNaN(d.getTime())) return emptyLabel;
   return d.toLocaleString('zh-CN', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
     hour12: false,
   });
 }
@@ -269,8 +270,10 @@ export function AdminUserDetailDrawer({ userId, onClose, onChanged }: Props) {
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
                   <span className="font-mono">{data.user.id}</span>
-                  <span>注册：{formatTime(data.user.created_at)}</span>
-                  <span>最近登录：{formatTime(data.user.last_login_at)}</span>
+                  <span className="tabular-nums">注册：{formatTime(data.user.created_at)}</span>
+                  <span className="tabular-nums text-slate-300">
+                    上次登录：{formatTime(data.user.last_login_at, '尚未登录')}
+                  </span>
                 </div>
               </div>
             </div>
@@ -680,13 +683,13 @@ export function AdminUserDetailDrawer({ userId, onClose, onChanged }: Props) {
                             onClick={() =>
                               runAction(async () => {
                                 const res = await adminApi.refreshCloudAccount(acc.id);
-                                return `保活校验结果：${res.status}`;
+                                return `登录状态检测结果：${res.status}`;
                               })
                             }
                             className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20"
                           >
                             <RefreshCw className="h-3 w-3" />
-                            立即保活
+                            刷新登录状态
                           </button>
                           <button
                             type="button"
@@ -718,7 +721,7 @@ export function AdminUserDetailDrawer({ userId, onClose, onChanged }: Props) {
                           沙盒已用：{formatBytes(acc.sandbox_used_bytes)} /{' '}
                           {acc.sandbox_quota_bytes > 0 ? formatBytes(acc.sandbox_quota_bytes) : '无限制'}（{acc.cached_transfer_count} 文件）
                         </span>
-                        <span>最近保活：{formatTime(acc.last_verified_at)}</span>
+                        <span>上次检测：{formatTime(acc.last_verified_at)}</span>
                         <span className="truncate font-mono text-slate-500">
                           Sandbox FID: {acc.sandbox_dir_fid || '未创建'}
                         </span>
@@ -763,7 +766,7 @@ export function AdminUserDetailDrawer({ userId, onClose, onChanged }: Props) {
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <span className="text-xs text-slate-400">
-                  最近 {data.watch_history.length} 条观影记录
+                  最近 {data.watch_history.length} 部影片观影记录（每部仅保留最新进度）
                 </span>
                 {data.watch_history.length > 0 && (
                   <button

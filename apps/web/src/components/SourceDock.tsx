@@ -50,6 +50,9 @@ const PROVIDER_LABELS: Record<string, string> = {
   webdav: 'WebDAV',
   hls_direct: 'HLS 直连',
   custom_storage: '自定义存储',
+  quark_auto_share: '夸克网盘',
+  quark_user_share: '夸克网盘',
+  quark_byoa: '夸克网盘',
 };
 
 function SpeedBadge({ speed }: { speed?: SourceSpeedResult }) {
@@ -301,11 +304,11 @@ export function SourceDock({
     }
   }, [selectedSource?.source_tier, hasQuark, hasStandard]);
 
-  if (loading) {
+  if (loading || (refreshing && quarkSources.length === 0 && standardSources.length === 0)) {
     return (
-      <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-xs text-slate-300">
+      <div className="flex items-center gap-2.5 rounded-xl border border-amber-300/70 bg-amber-400/20 px-4 py-3 text-xs font-semibold text-amber-50 shadow-[0_0_24px_rgba(251,191,36,0.2)]">
         <Loader2 className="h-4 w-4 animate-spin text-amber-300" />
-        正在检索高速直连与扩展媒体线路...
+        <span className="tracking-wide">正在搜索可用片源…</span>
       </div>
     );
   }
@@ -350,7 +353,7 @@ export function SourceDock({
               }`}
             >
               <span className="inline-flex items-baseline gap-1.5">
-                <span className="text-xs font-extrabold sm:text-sm">扩展原画</span>
+                <span className="text-xs font-extrabold sm:text-sm">夸克原画</span>
                 <span className="tabular-nums text-[11px] font-medium opacity-75">
                   ({quarkSources.length})
                 </span>
@@ -447,7 +450,7 @@ export function SourceDock({
             <span>
               {activeTier === 'quark_premium'
                 ? '当前剧集暂未匹配到夸克网盘原画，可切换到「稳定线路」观看或点击「重新探测」。'
-                : '当前剧集暂无标准直连线路，可切换到「扩展原画」或点击「重新探测」。'}
+                : '当前剧集暂无纯净直连线路，可切换到「夸克原画」或点击「重新探测」。'}
             </span>
             {hasPreviewFallback && !showingPreviewFallback && onLoadPreviewFallback && (
               <button

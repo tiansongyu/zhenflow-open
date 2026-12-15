@@ -201,7 +201,7 @@ export function LoginPage() {
             <div className="flex items-center gap-3 rounded-xl border border-white/8 bg-[#141720]/70 p-3 backdrop-blur">
               <Cloud className="h-5 w-5 flex-shrink-0 text-emerald-400" />
               <div>
-                <div className="font-semibold text-slate-100">可插拔自有媒体库接入</div>
+                <div className="font-semibold text-slate-100">夸克网盘高清直连</div>
                 <div className="text-xs text-slate-400">扫码连接个人网盘，独享原画流畅观影体验</div>
               </div>
             </div>
@@ -209,14 +209,14 @@ export function LoginPage() {
               <Film className="h-5 w-5 flex-shrink-0 text-[#6E8EFB]" />
               <div>
                 <div className="font-semibold text-slate-100">全球热榜 & 拼音首字母秒搜</div>
-                <div className="text-xs text-slate-400">搜片名、导演或演员，个人片单与观看记录实时同步</div>
+                <div className="text-xs text-slate-400">搜片名、导演、演员或拼音首字母，直达想看的影片</div>
               </div>
             </div>
             <div className="flex items-center gap-3 rounded-xl border border-white/8 bg-[#141720]/70 p-3 backdrop-blur">
               <Car className="h-5 w-5 flex-shrink-0 text-sky-400" />
               <div>
-                <div className="font-semibold text-slate-100">多端接力续播</div>
-                <div className="text-xs text-slate-400">手机、平板、电脑、Switch 与车机一处登录、进度无缝续看</div>
+                <div className="font-semibold text-slate-100">随时接着上次继续看</div>
+                <div className="text-xs text-slate-400">打开即续播，片单与历史随账号同行</div>
               </div>
             </div>
           </div>
@@ -282,14 +282,14 @@ export function LoginPage() {
             </h2>
             <p className="mt-1 text-xs text-slate-400">
               {mode === 'sms'
-                ? '未注册手机号验证通过后将自动创建账号，免记密码秒进影院。'
+                ? '未注册手机号验证通过后将自动创建账号。'
                 : mode === 'login'
-                  ? '使用您的用户名与密码登录，解锁跨端同步与个性化片单。'
-                  : '仅需用户名与密码即可创建账号，随时多端同步片单与进度。'}
+                  ? '使用用户名与密码登录。'
+                  : '仅需用户名与密码即可创建账号。'}
             </p>
             {guestPendingCount > 0 && (
               <div className="mt-3 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-[11px] font-medium text-emerald-200">
-                检测到当前浏览器有 <strong className="text-white">{guestPendingCount}</strong> 条游客片单 / 观看记录，登录后将自动无缝合并到云端账号。
+                当前有 <strong className="text-white">{guestPendingCount}</strong> 条浏览记录，登录后将自动保留。
               </div>
             )}
           </div>

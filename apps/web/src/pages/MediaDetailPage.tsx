@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Award, BookmarkCheck, Calendar, ChevronDown, ChevronRight, ChevronUp, ExternalLink, Film,
-  Play, Plus, Sparkles, Star, Tv, Zap,
+  Loader2, Play, Plus, Star,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { DEFAULT_EPISODE_PAGE_SIZE, type EpisodeSortOrder } from '../lib/episodes';
@@ -15,10 +15,18 @@ import {
   type SourceSpeedResult,
 } from '../lib/playbackAccel';
 import {
-  buildImageCandidates, formatDurationMs, formatEpisodeTag, getAvatarGradient,
+  buildImageCandidates, formatDurationMs, formatEpisodeTag,
   getBestRating, getCategoryLabel, getWatchlistLabel,
 } from '../lib/format';
 import { useDocumentTitle } from '../lib/useDocumentTitle';
+import { resetViewportScrollAndFocus } from '../lib/routeScroll';
+import {
+  buildSourceTriggerSummary,
+  isSourceSearchInProgress,
+  resolveBundledItemSources,
+  shouldFetchMediaItems,
+  shouldRunStandardSpeedProbe,
+} from '../lib/detailSummary';
 import {
   pickGuestDefaultSource,
   removeGuestWatchlistState,
@@ -36,18 +44,18 @@ const WATCHLIST_OPTIONS: ReadonlyArray<{ value: WatchlistStatus; label: string }
   { value: 'watching', label: '在追' },
   { value: 'watched', label: '看过' },
 ];
-const ROLE_LABELS: Record<string, string> = { director: '导演', writer: '编剧', voice_actor: '声优' };
 
 export function MediaDetailPage() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user, isGuest, guestState, preferences } = useAuth();
+  const { user, isGuest, guestState, preferences, sharedQuark } = useAuth();
   const preview = (location.state as { preview?: MediaCard } | null)?.preview ?? null;
 
   const [overviewExpanded, setOverviewExpanded] = useState(false);
   const [watchlistMenuOpen, setWatchlistMenuOpen] = useState(false);
+  const [sourceDrawerOpen, setSourceDrawerOpen] = useState(false);
   const [selectedSeasonNum, setSelectedSeasonNum] = useState<number | null>(null);
   const [epPage, setEpPage] = useState<number | undefined>(undefined);
   const [epOrder, setEpOrder] = useState<EpisodeSortOrder>('asc');
@@ -61,8 +69,17 @@ export function MediaDetailPage() {
   const speedProbeAbortRef = useRef<AbortController | null>(null);
   const userPickedSourceRef = useRef(false);
 
-  // Reset episode pagination state when switching to a different title
+  // Always start at the top Hero when opening or switching to a different title
+  useLayoutEffect(() => {
+    resetViewportScrollAndFocus();
+  }, [id]);
+
+  // Reset per-title transient UI and episode pagination state when switching titles
   useEffect(() => {
+    setOverviewExpanded(false);
+    setWatchlistMenuOpen(false);
+    setSourceDrawerOpen(false);
+    setSourceToast(null);
     setSelectedSeasonNum(null);
     setEpPage(undefined);
     setEpOrder('asc');
@@ -85,40 +102,41 @@ export function MediaDetailPage() {
     return () => window.clearTimeout(timer);
   }, [epSearchInput]);
 
-  const { data: detail, isLoading: detailLoading, isError: detailError } = useQuery({
-    queryKey: ['media', id, preferences.preferred_locale],
-    queryFn: () => api.getMediaDetail(id!, preferences.preferred_locale),
+  const {
+    data: detail,
+    dataUpdatedAt: detailUpdatedAt,
+    isLoading: detailLoading,
+    isError: detailError,
+  } = useQuery({
+    queryKey: ['media', id, preferences.preferred_locale, 'bundle'],
+    queryFn: () => api.getMediaDetail(id!, preferences.preferred_locale, { bundle: true }),
     enabled: Boolean(id),
+    staleTime: 60_000,
   });
 
   useDocumentTitle(detail?.title || preview?.title || '影片详情');
-
-  const { data: similarCatalog } = useQuery({
-    queryKey: ['media-similar', detail?.content_category, detail?.genres?.[0]],
-    queryFn: () =>
-      api.getCatalog({
-        category: detail?.content_category || 'all',
-        genre: detail?.genres?.[0] || undefined,
-        sort: 'popularity',
-        limit: 13,
-        offset: 0,
-      }),
-    enabled: Boolean(detail),
-    staleTime: 180_000,
-  });
-
-  const similarItems = useMemo(
-    () => (similarCatalog?.items ?? []).filter((m) => m.id !== detail?.id).slice(0, 12),
-    [similarCatalog?.items, detail?.id],
-  );
 
   const locateTargetId =
     selectedSeasonNum === null && epPage === undefined && !epSearchDebounced
       ? detail?.continue_state?.item_id ?? undefined
       : undefined;
 
+  const isDefaultItemsQuery =
+    selectedSeasonNum === null &&
+    epPage === undefined &&
+    epOrder === 'asc' &&
+    !epSearchDebounced;
+
+  const shouldQueryItems = shouldFetchMediaItems({
+    hasDetail: Boolean(id) && Boolean(detail),
+    detailKind: detail?.kind,
+    hasDefaultItemId: Boolean(detail?.default_item_id),
+    hasBundledInitialItems: Boolean(detail?.initial_items),
+    isDefaultItemsQuery,
+  });
+
   const {
-    data: itemsData,
+    data: fetchedItemsData,
     isLoading: itemsLoading,
     isFetching: itemsFetching,
   } = useQuery({
@@ -141,9 +159,12 @@ export function MediaDetailPage() {
         q: epSearchDebounced || undefined,
         locate_item_id: locateTargetId,
       }),
-    enabled: Boolean(id) && Boolean(detail),
+    enabled: shouldQueryItems,
     placeholderData: keepPreviousData,
+    staleTime: 60_000,
   });
+
+  const itemsData = fetchedItemsData ?? (isDefaultItemsQuery ? detail?.initial_items ?? undefined : undefined);
 
   const mainSeasons = useMemo(
     () => (itemsData?.seasons ?? []).filter((s) => s.season_number >= 1).sort((a, b) => a.season_number - b.season_number),
@@ -153,11 +174,12 @@ export function MediaDetailPage() {
   const pagination = itemsData?.pagination ?? null;
 
   useEffect(() => {
-    if (!detail || !itemsData) return;
+    if (!detail) return;
     if (detail.kind === 'movie') {
-      setFocusedItemId(detail.default_item_id || itemsData.seasons[0]?.items[0]?.id || itemsData.specials[0]?.id || null);
+      setFocusedItemId(detail.default_item_id || itemsData?.seasons[0]?.items[0]?.id || itemsData?.specials[0]?.id || null);
       return;
     }
+    if (!itemsData) return;
     if (selectedSeasonNum === null) {
       const resolvedSeason =
         pagination?.season_number ??
@@ -194,33 +216,107 @@ export function MediaDetailPage() {
     : focusedItemId || activeItem?.id || detail?.default_item_id || undefined;
 
   const [includePreview, setIncludePreview] = useState(false);
+  const [emptyProbeSettled, setEmptyProbeSettled] = useState(false);
 
-  const { data: sourcesData, isLoading: sourcesLoading, refetch: refetchSources } = useQuery({
+  const bundledSources = useMemo(
+    () => resolveBundledItemSources(detail, effectiveItemId, includePreview),
+    [detail, effectiveItemId, includePreview],
+  );
+  const bundledHasSources = Boolean(
+    bundledSources && (bundledSources.quark_sources.length > 0 || bundledSources.standard_sources.length > 0),
+  );
+
+  const {
+    data: sourcesData,
+    isLoading: sourcesLoading,
+    isFetching: sourcesFetching,
+    isError: sourcesError,
+    refetch: refetchSources,
+  } = useQuery({
     queryKey: ['item-sources', effectiveItemId, includePreview],
     queryFn: () => api.getItemSources(effectiveItemId!, false, includePreview),
     enabled: Boolean(effectiveItemId),
+    initialData: bundledSources,
+    initialDataUpdatedAt: bundledHasSources ? detailUpdatedAt : undefined,
+    staleTime: bundledHasSources ? 30_000 : 0,
   });
+
+  const hasSourcesData = Boolean(sourcesData);
+  const quarkCountLoaded = sourcesData?.quark_sources.length ?? 0;
+  const loadedSourceCount = quarkCountLoaded + (sourcesData?.standard_sources.length ?? 0);
+
+  // Defer below-the-fold recommendations until critical-path Hero & sources have arrived
+  const { data: similarCatalog } = useQuery({
+    queryKey: ['media-similar', detail?.content_category, detail?.genres?.[0]],
+    queryFn: () =>
+      api.getCatalog({
+        category: detail?.content_category || 'all',
+        genre: detail?.genres?.[0] || undefined,
+        sort: 'popularity',
+        limit: 20,
+        offset: 0,
+      }),
+    enabled: Boolean(detail) && (hasSourcesData || sourcesError),
+    staleTime: 300_000,
+  });
+
+  const similarItems = useMemo(
+    () => (similarCatalog?.items ?? []).filter((m) => m.id !== detail?.id).slice(0, 18),
+    [similarCatalog?.items, detail?.id],
+  );
 
   useEffect(() => {
     userPickedSourceRef.current = false;
     setIncludePreview(false);
+    setEmptyProbeSettled(false);
   }, [effectiveItemId]);
 
   useEffect(() => {
-    if (!effectiveItemId || !sourcesData || sourcesData.quark_sources.length >= 3) return;
-    const delays = [5000, 12000, 22000];
-    const timers = delays.map((ms) => window.setTimeout(() => void refetchSources(), ms));
-    return () => {
-      for (const t of timers) window.clearTimeout(t);
-    };
-  }, [effectiveItemId, sourcesData?.quark_sources.length, refetchSources]);
+    if (!effectiveItemId || !hasSourcesData) return;
+    if (loadedSourceCount > 0) {
+      setEmptyProbeSettled(true);
+      if (quarkCountLoaded >= 3) return;
+      const delays = [5000, 12000, 22000];
+      const timers = delays.map((ms) => window.setTimeout(() => void refetchSources(), ms));
+      return () => {
+        for (const t of timers) window.clearTimeout(t);
+      };
+    }
 
-  // Client-side real-CDN bandwidth probing for standard lines (modeled after tv.nspojie.com _speedTestCaiji):
-  // Probes top 4 standard lines sequentially using a tiny 192 KB sample and immediately aborts when user hits Play.
+    // Zero sources on initial fetch: keep searching while background discovery finishes,
+    // polling at 2.5s and 6s with guaranteed termination once the 6s check settles.
+    let cancelled = false;
+    const t1 = window.setTimeout(() => {
+      if (!cancelled) void refetchSources();
+    }, 2500);
+    const t2 = window.setTimeout(() => {
+      if (cancelled) return;
+      void refetchSources().finally(() => {
+        if (!cancelled) setEmptyProbeSettled(true);
+      });
+    }, 6000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [effectiveItemId, hasSourcesData, loadedSourceCount, quarkCountLoaded, refetchSources]);
+
+  // Client-side real-CDN bandwidth probing for standard lines:
+  // Only probe when standard lines are actually needed (drawer open, no Quark sources, or guest without shared Quark)
+  // so opening a Quark-ready movie never burns 768 KB of competing bandwidth on the tunnel.
   useEffect(() => {
     speedProbeAbortRef.current?.abort();
     const standards = (sourcesData?.standard_sources ?? []).filter((s) => Boolean(s.probe_url)).slice(0, 4);
-    if (standards.length < 2) {
+    if (
+      !shouldRunStandardSpeedProbe({
+        standardProbeCandidateCount: standards.length,
+        quarkCount: quarkCountLoaded,
+        isGuest,
+        sharedQuarkEnabled: sharedQuark.enabled,
+        sourceDrawerOpen,
+      })
+    ) {
       setSpeedMap({});
       setSpeedTesting(false);
       return;
@@ -260,7 +356,7 @@ export function MediaDetailPage() {
       cancelled = true;
       controller.abort();
     };
-  }, [effectiveItemId, sourcesData?.standard_sources, isGuest]);
+  }, [effectiveItemId, sourcesData?.standard_sources, quarkCountLoaded, isGuest, sharedQuark.enabled, sourceDrawerOpen]);
 
   const rankedStandardSources = useMemo(
     () => rankStandardSourcesBySpeed(sourcesData?.standard_sources ?? [], speedMap),
@@ -317,12 +413,12 @@ export function MediaDetailPage() {
       if (userPickedSourceRef.current && prev && all.some((s) => s.id === prev)) {
         return prev;
       }
-      if (isGuest) {
+      if (isGuest && !sharedQuark.enabled) {
         return pickGuestDefaultSource(sourcesData.quark_sources, sourcesData.standard_sources)?.id;
       }
       return (all.find((s) => s.id === sourcesData.preferred_source_id) ?? all[0])?.id;
     });
-  }, [sourcesData, isGuest]);
+  }, [sourcesData, isGuest, sharedQuark.enabled]);
 
   // Silent detail-page playback warm-up: while the user reads the synopsis (~600ms after
   // sources load), pre-resolve the default playback plan & HLS manifest so tapping "Play"
@@ -459,25 +555,36 @@ export function MediaDetailPage() {
 
   if (detailLoading) {
     if (preview) {
+      const hasPreviewBackdrop = Boolean(preview.backdrop_url);
       const previewBg = buildImageCandidates(preview.backdrop_url, preview.poster_url, 1280);
       const previewPoster = buildImageCandidates(preview.poster_url, preview.backdrop_url, 480);
       const previewRating = getBestRating(preview);
       return (
-        <div className="relative pb-20">
-          <div className="relative overflow-hidden border-b border-white/8">
+        <div className="relative pb-24">
+          <div className="relative overflow-hidden">
             {previewBg.length > 0 && (
               <ResilientImage
                 candidates={previewBg}
                 alt=""
                 loading="eager"
-                className="absolute inset-0 h-full w-full scale-105 object-cover object-top opacity-35 blur-[2px]"
+                className={
+                  hasPreviewBackdrop
+                    ? 'absolute inset-0 h-full w-full object-cover object-[center_22%] opacity-60'
+                    : 'absolute inset-0 h-full w-full scale-110 object-cover object-center opacity-25 blur-3xl'
+                }
                 fallback={null}
               />
             )}
-            <div className="absolute inset-0" style={{ background: 'linear-gradient(90deg, rgba(8,9,12,0.98) 0%, rgba(8,9,12,0.88) 55%, rgba(8,9,12,0.65) 100%), linear-gradient(180deg, rgba(8,9,12,0.65) 0%, #08090C 100%)' }} />
-            <div className="relative z-10 mx-auto max-w-[1480px] px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
-              <div className="flex flex-col gap-6 md:flex-row md:items-start lg:gap-9">
-                <div className="w-40 flex-shrink-0 overflow-hidden rounded-2xl border border-white/20 bg-[#141720] shadow-2xl sm:w-48 lg:w-56">
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  'linear-gradient(90deg, rgba(8,9,12,0.96) 0%, rgba(8,9,12,0.84) 38%, rgba(8,9,12,0.44) 70%, rgba(8,9,12,0.22) 100%), linear-gradient(180deg, rgba(8,9,12,0.5) 0%, rgba(8,9,12,0.12) 42%, rgba(8,9,12,0.82) 82%, #08090C 100%)',
+              }}
+            />
+            <div className="relative z-10 mx-auto max-w-[1400px] px-4 pb-12 pt-9 sm:px-6 lg:px-8 lg:pb-16 lg:pt-14">
+              <div className="flex flex-col gap-7 md:flex-row md:items-start lg:gap-11">
+                <div className="w-44 flex-shrink-0 overflow-hidden rounded-2xl bg-[#141720] shadow-[0_28px_72px_-14px_rgba(0,0,0,0.92)] ring-1 ring-white/[0.14] sm:w-52 lg:w-[252px]">
                   <div className="aspect-[2/3] w-full">
                     <ResilientImage
                       candidates={previewPoster}
@@ -488,56 +595,61 @@ export function MediaDetailPage() {
                     />
                   </div>
                 </div>
-                <div className="min-w-0 flex-1 space-y-3">
-                  <span className="inline-block rounded-md border border-[#6E8EFB]/45 bg-[#6E8EFB]/18 px-2.5 py-0.5 text-xs font-bold text-indigo-200">
-                    {getCategoryLabel(preview.kind, preview.content_category)}
-                  </span>
-                  <h1 className="text-3xl font-black tracking-tight text-white sm:text-4xl lg:text-5xl">{preview.title}</h1>
-                  <div className="tabular-nums flex flex-wrap items-center gap-2.5 text-xs font-medium text-slate-300 sm:text-sm">
-                    {preview.release_year && <span>{preview.release_year}</span>}
-                    {preview.genres.length > 0 && <><span className="text-slate-600">·</span><span>{preview.genres.join(' / ')}</span></>}
+                <div className="min-w-0 max-w-3xl flex-1 space-y-4 md:pt-1">
+                  <h1 className="text-3xl font-bold tracking-[-0.03em] text-[#F5F5F7] sm:text-5xl lg:text-[50px] lg:leading-[1.08]">
+                    {preview.title}
+                  </h1>
+                  <div className="tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[13.5px] text-slate-300/90">
+                    <span>{getCategoryLabel(preview.kind, preview.content_category)}</span>
+                    {preview.release_year && <><span className="text-white/25">·</span><span>{preview.release_year}</span></>}
+                    {preview.genres.length > 0 && <><span className="text-white/25">·</span><span>{preview.genres.join(' / ')}</span></>}
                     {previewRating && (
-                      <span className="rounded bg-amber-500/15 px-2 py-0.5 text-xs font-bold text-amber-300">
-                        {previewRating.label} {previewRating.score}
-                      </span>
+                      <>
+                        <span className="text-white/25">·</span>
+                        <span className="font-semibold text-amber-300/95">
+                          {previewRating.label} {previewRating.score}
+                        </span>
+                      </>
                     )}
                   </div>
-                  <div className="space-y-2 pt-2">
-                    <div className="h-3.5 w-3/4 animate-pulse rounded bg-white/10" />
-                    <div className="h-3.5 w-1/2 animate-pulse rounded bg-white/8" />
+                  <div className="max-w-2xl space-y-2.5 pt-2">
+                    <div className="h-3.5 w-11/12 animate-pulse rounded-full bg-white/10" />
+                    <div className="h-3.5 w-4/5 animate-pulse rounded-full bg-white/8" />
+                    <div className="h-3.5 w-1/2 animate-pulse rounded-full bg-white/6" />
                   </div>
-                  <div className="flex gap-3 pt-3">
-                    <div className="h-11 w-32 animate-pulse rounded-xl bg-white/20" />
-                    <div className="h-11 w-28 animate-pulse rounded-xl bg-white/10" />
+                  <div className="flex gap-3 pt-4">
+                    <div className="h-11 w-32 animate-pulse rounded-full bg-white/20" />
+                    <div className="h-11 w-28 animate-pulse rounded-full bg-white/10" />
                   </div>
                 </div>
               </div>
             </div>
           </div>
-          <div className="mx-auto mt-7 max-w-[1480px] space-y-6 px-4 sm:px-6 lg:px-8">
-            <div className="h-28 animate-pulse rounded-2xl bg-[#141720]" />
-            <div className="h-44 animate-pulse rounded-2xl bg-[#141720]" />
+          <div className="mx-auto mt-4 max-w-[1400px] px-4 sm:px-6 lg:px-8">
+            <div className="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div key={idx} className="aspect-[2/3] animate-pulse rounded-xl bg-white/[0.04]" />
+              ))}
+            </div>
           </div>
         </div>
       );
     }
 
     return (
-      <div className="mx-auto max-w-[1480px] space-y-8 px-4 py-8 sm:px-6 lg:px-8">
-        <div className="flex flex-col gap-6 md:flex-row">
-          <div className="aspect-[2/3] w-44 flex-shrink-0 animate-pulse rounded-2xl bg-[#141720] sm:w-52" />
-          <div className="flex-1 space-y-3 pt-2">
-            <div className="h-5 w-24 animate-pulse rounded-md bg-[#141720]" />
-            <div className="h-10 w-2/3 animate-pulse rounded-xl bg-[#141720]" />
-            <div className="h-4 w-1/2 animate-pulse rounded bg-[#141720]" />
-            <div className="h-20 w-full max-w-2xl animate-pulse rounded-xl bg-[#141720]" />
-            <div className="flex gap-3 pt-2">
-              <div className="h-11 w-32 animate-pulse rounded-xl bg-[#141720]" />
-              <div className="h-11 w-28 animate-pulse rounded-xl bg-[#141720]" />
+      <div className="mx-auto max-w-[1400px] space-y-10 px-4 py-12 sm:px-6 lg:px-8">
+        <div className="flex flex-col gap-7 md:flex-row lg:gap-11">
+          <div className="aspect-[2/3] w-44 flex-shrink-0 animate-pulse rounded-2xl bg-white/[0.05] sm:w-52 lg:w-[252px]" />
+          <div className="max-w-2xl flex-1 space-y-4 pt-2">
+            <div className="h-11 w-2/3 animate-pulse rounded-xl bg-white/[0.07]" />
+            <div className="h-4 w-1/2 animate-pulse rounded-full bg-white/[0.05]" />
+            <div className="h-20 w-full animate-pulse rounded-xl bg-white/[0.04]" />
+            <div className="flex gap-3 pt-3">
+              <div className="h-11 w-32 animate-pulse rounded-full bg-white/[0.12]" />
+              <div className="h-11 w-28 animate-pulse rounded-full bg-white/[0.06]" />
             </div>
           </div>
         </div>
-        <div className="h-36 animate-pulse rounded-2xl bg-[#141720]" />
       </div>
     );
   }
@@ -546,12 +658,11 @@ export function MediaDetailPage() {
       <div className="mx-auto max-w-xl px-4 py-24 text-center">
         <Film className="mx-auto h-12 w-12 text-slate-500" />
         <h2 className="mt-4 text-lg font-bold text-white">未找到该影视作品</h2>
-        <Link to="/" className="mt-5 inline-block rounded-xl bg-white px-5 py-2 text-xs font-bold text-[#08090C]">返回首页</Link>
+        <Link to="/" className="mt-5 inline-block rounded-full bg-[#F5F5F7] px-6 py-2.5 text-xs font-semibold text-[#08090C]">返回首页</Link>
       </div>
     );
   }
 
-  const orderedCredits = [...detail.credits.filter((c) => c.role === 'director'), ...detail.credits.filter((c) => c.role !== 'director')];
   const activeSeasonTotal =
     selectedSeasonNum === 0
       ? pagination?.specials_count ?? specials.length
@@ -560,27 +671,75 @@ export function MediaDetailPage() {
         activeItems.length;
   const activeSeasonCountLabel = activeSeasonTotal > 0 ? `${activeSeasonTotal}集` : undefined;
 
+  const hasBackdrop = Boolean(detail.backdrop_url);
   const backdropCandidates = buildImageCandidates(detail.backdrop_url, detail.poster_url, 1280);
   const posterCandidates = buildImageCandidates(detail.poster_url, detail.backdrop_url, 480);
 
+  const quarkCount = sourcesData?.quark_sources.length ?? detail.source_summary.quark_count;
+  const standardCount = sourcesData?.standard_sources.length ?? detail.source_summary.standard_count;
+  const isSearchingSources = isSourceSearchInProgress({
+    hasEffectiveItemId: Boolean(effectiveItemId),
+    itemsLoading: itemsLoading || itemsFetching,
+    sourcesLoading,
+    sourcesFetching,
+    refreshingSources,
+    hasSourcesData: Boolean(sourcesData),
+    hasSourcesError: sourcesError,
+    loadedSourceCount,
+    emptyProbeSettled,
+  });
+  const sourceSummary = buildSourceTriggerSummary(
+    selectedSourceObj,
+    quarkCount,
+    standardCount,
+    isSearchingSources,
+  );
+  const noPlayableSources = !isSearchingSources && Boolean(sourcesData) && loadedSourceCount === 0;
+  const showSourceDrawer = sourceDrawerOpen || noPlayableSources;
+
+  const showSeparateImdbFootnote = Boolean(detail.imdb_id) && !detail.imdb_rating;
+  const hasFootnoteMeta = Boolean(detail.studio) || detail.platforms.length > 0 || showSeparateImdbFootnote;
+
+  const metaSegments: string[] = [
+    getCategoryLabel(detail.kind, detail.content_category),
+    detail.release_year ? String(detail.release_year) : '',
+    detail.origin_countries.length > 0 ? detail.origin_countries.slice(0, 2).join(' / ') : '',
+    detail.genres.length > 0 ? detail.genres.join(' / ') : '',
+    detail.runtime_minutes ? `${detail.runtime_minutes} 分钟` : '',
+    detail.kind === 'series' && detail.main_episode_count > 0
+      ? `${detail.main_season_count} 季 · ${detail.main_episode_count} 集`
+      : '',
+  ].filter(Boolean);
+
   return (
-    <div className="relative pb-20">
-      {/* Immersive Backdrop Header */}
-      <div className="relative overflow-hidden border-b border-white/8">
+    <div className="relative pb-24">
+      {/* Seamless Widescreen Cinema Stage */}
+      <div className="relative overflow-hidden">
         {backdropCandidates.length > 0 && (
           <ResilientImage
             candidates={backdropCandidates}
             alt=""
             loading="eager"
-            className="absolute inset-0 h-full w-full scale-105 object-cover object-top opacity-35 blur-[2px]"
+            className={
+              hasBackdrop
+                ? 'absolute inset-0 h-full w-full object-cover object-[center_22%] opacity-60'
+                : 'absolute inset-0 h-full w-full scale-110 object-cover object-center opacity-25 blur-3xl'
+            }
             fallback={null}
           />
         )}
-        <div className="absolute inset-0" style={{ background: 'linear-gradient(90deg, rgba(8,9,12,0.98) 0%, rgba(8,9,12,0.88) 55%, rgba(8,9,12,0.65) 100%), linear-gradient(180deg, rgba(8,9,12,0.65) 0%, #08090C 100%)' }} />
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background:
+              'linear-gradient(90deg, rgba(8,9,12,0.96) 0%, rgba(8,9,12,0.84) 38%, rgba(8,9,12,0.44) 70%, rgba(8,9,12,0.22) 100%), linear-gradient(180deg, rgba(8,9,12,0.5) 0%, rgba(8,9,12,0.12) 42%, rgba(8,9,12,0.82) 82%, #08090C 100%)',
+          }}
+        />
 
-        <div className="relative z-10 mx-auto max-w-[1480px] px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
-          <div className="flex flex-col gap-6 md:flex-row md:items-start lg:gap-9">
-            <div className="w-40 flex-shrink-0 overflow-hidden rounded-2xl border border-white/20 bg-[#141720] shadow-2xl sm:w-48 lg:w-56">
+        <div className="relative z-10 mx-auto max-w-[1400px] px-4 pb-12 pt-9 sm:px-6 lg:px-8 lg:pb-16 lg:pt-14">
+          <div className="flex flex-col gap-7 md:flex-row md:items-start lg:gap-11">
+            {/* Framed Cinema Poster */}
+            <div className="w-44 flex-shrink-0 overflow-hidden rounded-2xl bg-[#141720] shadow-[0_28px_72px_-14px_rgba(0,0,0,0.92)] ring-1 ring-white/[0.14] sm:w-52 lg:w-[252px]">
               <div className="aspect-[2/3] w-full">
                 <ResilientImage
                   candidates={posterCandidates}
@@ -592,82 +751,128 @@ export function MediaDetailPage() {
               </div>
             </div>
 
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-md border border-[#6E8EFB]/45 bg-[#6E8EFB]/18 px-2.5 py-0.5 text-xs font-bold text-indigo-200">
-                  {getCategoryLabel(detail.kind, detail.content_category)}
-                </span>
-                {detail.source_summary.quark_count > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-950/80 px-2.5 py-0.5 text-xs font-bold text-emerald-300">
-                    <Zap className="h-3 w-3 fill-emerald-300" /> {detail.source_summary.quark_count} 个夸克高速源
+            {/* Pure Typographic Title & Action Stage */}
+            <div className="min-w-0 max-w-3xl flex-1 md:pt-1">
+              <h1 className="text-3xl font-bold tracking-[-0.03em] text-[#F5F5F7] sm:text-5xl lg:text-[50px] lg:leading-[1.08]">
+                {detail.title}
+              </h1>
+
+              {(detail.tagline || (detail.original_title && detail.original_title !== detail.title)) && (
+                <p className="mt-2 text-sm font-medium tracking-wide text-white/45">
+                  {detail.tagline || detail.original_title}
+                </p>
+              )}
+
+              {/* Unified Single Typographic Metadata Line (no duplicate bottom info box) */}
+              <div className="tabular-nums mt-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[13.5px] font-medium text-slate-300/90">
+                {metaSegments.map((seg, idx) => (
+                  <span key={`${seg}-${idx}`} className="inline-flex items-center gap-2.5">
+                    {idx > 0 && <span className="text-white/25">·</span>}
+                    <span>{seg}</span>
+                  </span>
+                ))}
+
+                {detail.douban_rating && (
+                  <span className="inline-flex items-center gap-2.5">
+                    {metaSegments.length > 0 && <span className="text-white/25">·</span>}
+                    <span className="rounded-md bg-emerald-400/12 px-2 py-0.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/20">
+                      豆瓣 {detail.douban_rating.toFixed(1)}
+                    </span>
                   </span>
                 )}
-                {detail.kind === 'series' && detail.main_episode_count > 0 && (
-                  <span className="tabular-nums rounded-md border border-white/15 bg-white/8 px-2.5 py-0.5 text-xs font-semibold text-slate-200">
-                    {detail.main_season_count} 季 · 共 {detail.main_episode_count} 集正片
-                  </span>
-                )}
-                {detail.studio && <span className="rounded-md border border-white/12 bg-white/6 px-2.5 py-0.5 text-xs font-medium text-slate-300">{detail.studio}</span>}
-              </div>
 
-              <div className="mt-3 flex flex-wrap items-baseline gap-3">
-                <h1 className="text-3xl font-black tracking-tight text-white sm:text-4xl lg:text-5xl">{detail.title}</h1>
-                {detail.original_title && detail.original_title !== detail.title && (
-                  <span className="text-sm font-semibold tracking-wider text-slate-400">{detail.original_title}</span>
-                )}
-              </div>
-
-              <div className="tabular-nums mt-3 flex flex-wrap items-center gap-3 text-xs font-medium text-slate-300 sm:text-sm">
-                {detail.release_year && <span>{detail.release_year}</span>}
-                {detail.origin_countries.length > 0 && <><span className="text-slate-600">·</span><span>{detail.origin_countries.slice(0, 2).join(' / ')}</span></>}
-                {detail.genres.length > 0 && <><span className="text-slate-600">·</span><span>{detail.genres.join(' / ')}</span></>}
-                {detail.runtime_minutes && <><span className="text-slate-600">·</span><span>{detail.runtime_minutes} 分钟</span></>}
-                {detail.douban_rating && <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-xs font-bold text-emerald-300">评分 {detail.douban_rating.toFixed(1)}</span>}
-                {detail.imdb_rating && <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-xs font-bold text-amber-300">IMDb {detail.imdb_rating.toFixed(1)}</span>}
-                {detail.vote_average && !detail.douban_rating && !detail.imdb_rating && (
-                  <span className="inline-flex items-center gap-1 text-amber-300"><Star className="h-3.5 w-3.5 fill-amber-400" />{detail.vote_average.toFixed(1)}</span>
-                )}
-              </div>
-
-              {detail.related_versions && detail.related_versions.length > 1 && (
-                <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-bold tracking-wide text-slate-400">不同版本 / 同系列:</span>
-                  {detail.related_versions.map((ver) => (
-                    <Link
-                      key={ver.id}
-                      to={`/media/${ver.id}`}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
-                        ver.is_current
-                          ? 'border-[#6E8EFB] bg-[#6E8EFB]/22 text-white shadow-[0_0_12px_rgba(110,142,251,0.22)]'
-                          : 'border-white/12 bg-white/5 text-slate-300 hover:border-white/30 hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      <span>{ver.title}</span>
-                      <span className="rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-200/90">
-                        {ver.version_badge}
+                {detail.imdb_rating && (
+                  <span className="inline-flex items-center gap-2.5">
+                    {(metaSegments.length > 0 || detail.douban_rating) && <span className="text-white/25">·</span>}
+                    {detail.imdb_id ? (
+                      <a
+                        href={`https://www.imdb.com/title/${detail.imdb_id}/`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md bg-amber-400/12 px-2 py-0.5 text-xs font-semibold text-amber-300 ring-1 ring-amber-400/20 transition hover:bg-amber-400/20"
+                      >
+                        IMDb {detail.imdb_rating.toFixed(1)}
+                        <ExternalLink className="h-2.5 w-2.5 opacity-75" />
+                      </a>
+                    ) : (
+                      <span className="rounded-md bg-amber-400/12 px-2 py-0.5 text-xs font-semibold text-amber-300 ring-1 ring-amber-400/20">
+                        IMDb {detail.imdb_rating.toFixed(1)}
                       </span>
-                    </Link>
-                  ))}
+                    )}
+                  </span>
+                )}
+
+                {detail.vote_average && !detail.douban_rating && !detail.imdb_rating && (
+                  <span className="inline-flex items-center gap-1 text-amber-300">
+                    {metaSegments.length > 0 && <span className="mr-1.5 text-white/25">·</span>}
+                    <Star className="h-3.5 w-3.5 fill-amber-400" />
+                    {detail.vote_average.toFixed(1)}
+                  </span>
+                )}
+              </div>
+
+              {(detail.awards || detail.broadcast_schedule) && (
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+                  {detail.awards && (
+                    <span className="inline-flex items-center gap-1.5 font-medium text-amber-200/85">
+                      <Award className="h-3.5 w-3.5 text-amber-400/90" />
+                      {detail.awards}
+                    </span>
+                  )}
+                  {detail.broadcast_schedule && (
+                    <span className="inline-flex items-center gap-1.5 text-slate-300/80">
+                      <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                      {detail.broadcast_schedule}
+                    </span>
+                  )}
                 </div>
               )}
 
-              {detail.awards && <div className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-amber-200/90"><Award className="h-3.5 w-3.5 text-amber-400" />{detail.awards}</div>}
-              {detail.broadcast_schedule && <div className="mt-2 inline-flex items-center gap-1.5 text-xs text-[#6E8EFB]"><Calendar className="h-3.5 w-3.5" />{detail.broadcast_schedule}</div>}
-
               {detail.overview && (
-                <div className="mt-3 max-w-3xl">
-                  <p className={`text-sm leading-relaxed text-slate-200/90 ${overviewExpanded ? '' : 'line-clamp-3'}`}>{detail.overview}</p>
+                <div className="mt-5 max-w-2xl">
+                  <p className={`text-[15px] leading-[1.72] text-slate-200/85 ${overviewExpanded ? '' : 'line-clamp-3'}`}>
+                    {detail.overview}
+                  </p>
                   {detail.overview.length > 110 && (
-                    <button type="button" onClick={() => setOverviewExpanded((v) => !v)} className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-[#6E8EFB] hover:underline">
-                      {overviewExpanded ? <>收起简介 <ChevronUp className="h-3 w-3" /></> : <>展开完整简介 <ChevronDown className="h-3 w-3" /></>}
+                    <button
+                      type="button"
+                      onClick={() => setOverviewExpanded((v) => !v)}
+                      className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-white/55 transition hover:text-white"
+                    >
+                      {overviewExpanded ? <>收起简介 <ChevronUp className="h-3 w-3" /></> : <>展开简介 <ChevronDown className="h-3 w-3" /></>}
                     </button>
                   )}
                 </div>
               )}
 
-              <div className="mt-6 flex flex-wrap items-center gap-3">
-                <button type="button" disabled={!effectiveItemId && !effectiveContinueState?.item_id} onClick={handleHeroPlay}
-                  className="inline-flex items-center gap-2.5 rounded-xl bg-white px-6 py-3 text-sm font-extrabold text-[#08090C] shadow-xl transition hover:scale-[1.02] hover:bg-slate-100 disabled:opacity-40">
+              {detail.related_versions && detail.related_versions.length > 1 && (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-white/40">同系列</span>
+                  {detail.related_versions.map((ver) => (
+                    <Link
+                      key={ver.id}
+                      to={`/media/${ver.id}`}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                        ver.is_current
+                          ? 'border-white/30 bg-white/14 text-white'
+                          : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-white/25 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <span>{ver.title}</span>
+                      <span className="text-[10.5px] text-white/55">{ver.version_badge}</span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+
+              {/* Harmonized Pill Action Bar */}
+              <div className="mt-7 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={!effectiveItemId && !effectiveContinueState?.item_id}
+                  onClick={handleHeroPlay}
+                  className="inline-flex h-11 items-center gap-2.5 rounded-full bg-[#F5F5F7] px-7 text-sm font-semibold text-[#08090C] shadow-[0_10px_32px_rgba(255,255,255,0.14)] transition hover:bg-white active:scale-[0.98] disabled:opacity-40"
+                >
                   <Play className="h-4 w-4 fill-[#08090C]" />
                   {effectiveContinueState ? (
                     <span>继续播放 {formatEpisodeTag(detail.kind, effectiveContinueState.season_number, effectiveContinueState.episode_number)} · {formatDurationMs(effectiveContinueState.position_ms)}</span>
@@ -675,67 +880,161 @@ export function MediaDetailPage() {
                 </button>
 
                 <div className="relative">
-                  <button type="button" disabled={watchlistMutation.isPending}
+                  <button
+                    type="button"
+                    disabled={watchlistMutation.isPending}
                     onClick={() => (effectiveWatchlistStatus ? setWatchlistMenuOpen((v) => !v) : watchlistMutation.mutate('want_to_watch'))}
-                    className={`inline-flex items-center gap-2 rounded-xl border px-5 py-3 text-sm font-bold backdrop-blur-md transition ${effectiveWatchlistStatus ? 'border-[#6E8EFB]/60 bg-[#6E8EFB]/25 text-indigo-100 hover:bg-[#6E8EFB]/35' : 'border-white/20 bg-white/10 text-white hover:bg-white/18'}`}>
+                    className={`inline-flex h-11 items-center gap-2 rounded-full border px-5 text-sm font-medium backdrop-blur-xl transition ${
+                      effectiveWatchlistStatus
+                        ? 'border-white/25 bg-white/[0.15] text-white hover:bg-white/[0.22]'
+                        : 'border-white/[0.14] bg-white/[0.07] text-[#F5F5F7] hover:bg-white/[0.14]'
+                    }`}
+                  >
                     {effectiveWatchlistStatus ? (
-                      <><BookmarkCheck className="h-4 w-4 text-[#6E8EFB]" />已加入片单 · {getWatchlistLabel(effectiveWatchlistStatus)}<ChevronDown className="h-3.5 w-3.5" /></>
+                      <><BookmarkCheck className="h-4 w-4 text-white" />{getWatchlistLabel(effectiveWatchlistStatus)}<ChevronDown className="h-3.5 w-3.5 opacity-70" /></>
                     ) : <><Plus className="h-4 w-4" />加入片单</>}
                   </button>
                   {watchlistMenuOpen && effectiveWatchlistStatus && (
-                    <div className="zf-glass-strong absolute left-0 top-full z-30 mt-2 w-44 rounded-xl p-1.5 shadow-2xl">
+                    <div className="zf-glass-strong absolute left-0 top-full z-30 mt-2 w-44 rounded-2xl p-1.5 shadow-2xl">
                       {WATCHLIST_OPTIONS.map((opt) => (
-                        <button key={opt.value} type="button" onClick={() => watchlistMutation.mutate(opt.value)}
-                          className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-semibold ${effectiveWatchlistStatus === opt.value ? 'bg-[#6E8EFB]/25 text-white' : 'text-slate-300 hover:bg-white/10'}`}>
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => watchlistMutation.mutate(opt.value)}
+                          className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium ${effectiveWatchlistStatus === opt.value ? 'bg-white/15 text-white' : 'text-slate-300 hover:bg-white/10'}`}
+                        >
                           <span>{opt.label}</span>
-                          {effectiveWatchlistStatus === opt.value && <span className="h-1.5 w-1.5 rounded-full bg-[#6E8EFB]" />}
+                          {effectiveWatchlistStatus === opt.value && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
                         </button>
                       ))}
                       <div className="my-1 border-t border-white/10" />
-                      <button type="button" onClick={() => watchlistMutation.mutate(null)} className="w-full rounded-lg px-3 py-2 text-left text-xs font-semibold text-rose-300 hover:bg-rose-500/15">移出片单</button>
+                      <button type="button" onClick={() => watchlistMutation.mutate(null)} className="w-full rounded-xl px-3 py-2 text-left text-xs font-medium text-rose-300 hover:bg-rose-500/15">移出片单</button>
                     </div>
                   )}
                 </div>
+
+                {/* Quiet On-Demand Source Trigger (highlights in high-contrast amber while actively searching) */}
+                <button
+                  type="button"
+                  onClick={() => setSourceDrawerOpen((v) => !v)}
+                  aria-expanded={showSourceDrawer}
+                  className={`inline-flex h-11 items-center gap-2 rounded-full border px-4 text-[13px] backdrop-blur-xl transition ${
+                    sourceSummary.tone === 'loading'
+                      ? 'border-amber-300/80 bg-amber-400/22 font-semibold text-amber-50 shadow-[0_0_24px_rgba(251,191,36,0.28)] hover:border-amber-200 hover:bg-amber-400/30 hover:text-white'
+                      : showSourceDrawer
+                        ? 'border-white/25 bg-white/[0.13] font-medium text-white'
+                        : 'border-white/[0.09] bg-white/[0.04] font-medium text-slate-300 hover:border-white/20 hover:bg-white/[0.09] hover:text-white'
+                  }`}
+                >
+                  {sourceSummary.tone === 'loading' ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-amber-300" />
+                  ) : (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        sourceSummary.tone === 'quark'
+                          ? 'bg-emerald-400'
+                          : sourceSummary.tone === 'standard'
+                            ? 'bg-sky-400'
+                            : 'bg-amber-400'
+                      }`}
+                    />
+                  )}
+                  <span>{sourceSummary.label}</span>
+                  {sourceSummary.meta && (
+                    <span className="tabular-nums text-xs text-white/45">{sourceSummary.meta}</span>
+                  )}
+                  {showSourceDrawer ? (
+                    <ChevronUp
+                      className={`h-3.5 w-3.5 ${sourceSummary.tone === 'loading' ? 'text-amber-200/85' : 'text-white/50'}`}
+                    />
+                  ) : (
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 ${sourceSummary.tone === 'loading' ? 'text-amber-200/85' : 'text-white/50'}`}
+                    />
+                  )}
+                </button>
               </div>
 
-              {/* Unified Calm Source Selector inside Hero for both Movies and Series */}
-              <div className="mt-6">
-                <SourceDock
-                  variant="compact"
-                  episodeCountLabel={detail.kind === 'series' ? activeSeasonCountLabel : undefined}
-                  quarkSources={sourcesData?.quark_sources ?? []}
-                  standardSources={rankedStandardSources}
-                  selectedSourceId={selectedSourceId}
-                  loading={sourcesLoading}
-                  refreshing={refreshingSources}
-                  speedMap={speedMap}
-                  speedTesting={speedTesting}
-                  hasPreviewFallback={sourcesData?.has_preview_fallback}
-                  previewFallbackCount={sourcesData?.preview_fallback_count}
-                  showingPreviewFallback={sourcesData?.showing_preview_fallback}
-                  onLoadPreviewFallback={handleLoadPreviewFallback}
-                  onSelectSource={(src: MediaSourceDto) => {
-                    userPickedSourceRef.current = true;
-                    setSelectedSourceId(src.id);
-                  }}
-                  onPlaySource={(src: MediaSourceDto) => handlePlay(effectiveItemId, src.id)}
-                  onRefreshSources={() => void handleRefreshSources()}
-                  onReportSource={(src: MediaSourceDto) => void handleReportSource(src)}
-                  reportingSourceId={reportingSourceId}
-                />
-                {sourceToast && (
-                  <div className="mt-2 rounded-lg border border-emerald-400/30 bg-emerald-500/12 px-3 py-1.5 text-xs font-medium text-emerald-200">
-                    {sourceToast}
-                  </div>
-                )}
-              </div>
+              {sourceToast && (
+                <div className="mt-3 inline-flex rounded-full border border-emerald-400/25 bg-emerald-500/12 px-3.5 py-1 text-xs font-medium text-emerald-200">
+                  {sourceToast}
+                </div>
+              )}
+
+              {/* Expandable Source Panel (unfolds only when requested or when no sources are found) */}
+              {showSourceDrawer && (
+                <div className="mt-4 rounded-2xl border border-white/[0.09] bg-[#0D1017]/88 p-4 shadow-2xl backdrop-blur-2xl">
+                  <SourceDock
+                    variant="compact"
+                    episodeCountLabel={detail.kind === 'series' ? activeSeasonCountLabel : undefined}
+                    quarkSources={sourcesData?.quark_sources ?? []}
+                    standardSources={rankedStandardSources}
+                    selectedSourceId={selectedSourceId}
+                    loading={isSearchingSources}
+                    refreshing={refreshingSources}
+                    speedMap={speedMap}
+                    speedTesting={speedTesting}
+                    hasPreviewFallback={sourcesData?.has_preview_fallback}
+                    previewFallbackCount={sourcesData?.preview_fallback_count}
+                    showingPreviewFallback={sourcesData?.showing_preview_fallback}
+                    onLoadPreviewFallback={handleLoadPreviewFallback}
+                    onSelectSource={(src: MediaSourceDto) => {
+                      userPickedSourceRef.current = true;
+                      setSelectedSourceId(src.id);
+                    }}
+                    onPlaySource={(src: MediaSourceDto) => handlePlay(effectiveItemId, src.id)}
+                    onRefreshSources={() => void handleRefreshSources()}
+                    onReportSource={(src: MediaSourceDto) => void handleReportSource(src)}
+                    reportingSourceId={reportingSourceId}
+                  />
+                </div>
+              )}
+
+              {/* Quiet Typographic Footnote for Non-Duplicated Metadata Only */}
+              {hasFootnoteMeta && (
+                <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-white/45">
+                  {detail.studio && (
+                    <span>
+                      出品 <span className="ml-1 text-white/70">{detail.studio}</span>
+                    </span>
+                  )}
+                  {detail.platforms.length > 0 && (
+                    <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span>上线</span>
+                      {detail.platforms.map((p) => (
+                        <a
+                          key={`${p.platform_id}-${p.region}-${p.monetization_type}`}
+                          href={p.landing_url || '#'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-white/70 transition hover:text-white"
+                        >
+                          <span>{p.name}</span>
+                          {p.landing_url && <ExternalLink className="h-2.5 w-2.5 opacity-60" />}
+                        </a>
+                      ))}
+                    </span>
+                  )}
+                  {showSeparateImdbFootnote && detail.imdb_id && (
+                    <a
+                      href={`https://www.imdb.com/title/${detail.imdb_id}/`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-mono text-white/60 transition hover:text-amber-300"
+                    >
+                      IMDb {detail.imdb_id}
+                      <ExternalLink className="h-2.5 w-2.5 opacity-70" />
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
       </div>
 
       {/* Lower Section */}
-      <div className="mx-auto mt-7 max-w-[1480px] space-y-10 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto mt-2 max-w-[1400px] space-y-12 px-4 sm:px-6 lg:px-8">
         {detail.kind === 'series' && (
           <section>
             <EpisodeSelector
@@ -770,110 +1069,24 @@ export function MediaDetailPage() {
           </section>
         )}
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <section className="zf-glass rounded-2xl p-5 lg:col-span-8">
-            <div className="mb-4 flex items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-white">主创与演职阵容</h2>
-              {orderedCredits.length > 0 && (
-                <span className="text-[11px] text-slate-400">点击主创查看全部作品</span>
-              )}
-            </div>
-            {orderedCredits.length === 0 ? (
-              <p className="text-xs text-slate-400">暂无演职员信息</p>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
-                {orderedCredits.slice(0, 12).map((p) => (
-                  <Link
-                    key={`${p.person_id}-${p.role}`}
-                    to={`/search?q=${encodeURIComponent(p.name)}`}
-                    className="group flex items-center gap-3 rounded-xl border border-white/8 bg-white/4 p-2.5 transition hover:border-[#6E8EFB]/50 hover:bg-white/[0.08]"
-                  >
-                    {p.avatar_url ? (
-                      <ResilientImage
-                        candidates={buildImageCandidates(p.avatar_url, null, 120)}
-                        alt={p.name}
-                        className="h-11 w-11 flex-shrink-0 rounded-full object-cover ring-1 ring-white/10"
-                        fallback={<div className={`flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${getAvatarGradient(p.name)} text-sm font-black text-white`}>{p.name.slice(0, 1)}</div>}
-                      />
-                    ) : (
-                      <div className={`flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${getAvatarGradient(p.name)} text-sm font-black text-white`}>{p.name.slice(0, 1)}</div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-bold text-white group-hover:text-[#93B4FF]">{p.name}</div>
-                      <div className="truncate text-[11px] text-slate-400">{ROLE_LABELS[p.role] ?? '主演'}{p.character_name ? ` · 饰 ${p.character_name}` : ''}</div>
-                    </div>
-                    <ChevronRight className="h-3.5 w-3.5 flex-shrink-0 text-slate-500 transition group-hover:translate-x-0.5 group-hover:text-white" />
-                  </Link>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="space-y-5 lg:col-span-4">
-            {detail.platforms.length > 0 && (
-              <div className="zf-glass rounded-2xl p-5">
-                <h2 className="mb-3 text-base font-bold text-white">上线平台</h2>
-                <div className="flex flex-wrap gap-2">
-                  {detail.platforms.map((p) => (
-                    <a key={`${p.platform_id}-${p.region}-${p.monetization_type}`} href={p.landing_url || '#'} target="_blank" rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/12 bg-white/6 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-[#6E8EFB]/60 hover:text-white">
-                      <Tv className="h-3.5 w-3.5 text-[#6E8EFB]" />
-                      <span>{p.name}</span>
-                      <span className="rounded bg-white/10 px-1 py-0.5 text-[10px] text-slate-400">{p.region}</span>
-                      {p.landing_url && <ExternalLink className="h-3 w-3 text-slate-400" />}
-                    </a>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="zf-glass rounded-2xl p-5">
-              <h2 className="mb-3 text-base font-bold text-white">影片信息</h2>
-              <dl className="space-y-2 text-xs">
-                {detail.release_year && <div className="flex justify-between gap-2"><dt className="text-slate-400">上映年份</dt><dd className="tabular-nums font-semibold text-slate-200">{detail.release_year}</dd></div>}
-                {detail.origin_countries.length > 0 && <div className="flex justify-between gap-2"><dt className="text-slate-400">制片国家/地区</dt><dd className="font-semibold text-slate-200">{detail.origin_countries.slice(0, 3).join(' / ')}</dd></div>}
-                {detail.studio && <div className="flex justify-between gap-2"><dt className="text-slate-400">出品方</dt><dd className="truncate font-semibold text-slate-200">{detail.studio}</dd></div>}
-                {detail.runtime_minutes && <div className="flex justify-between gap-2"><dt className="text-slate-400">片长</dt><dd className="tabular-nums font-semibold text-slate-200">{detail.runtime_minutes} 分钟</dd></div>}
-                {detail.imdb_id && (
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-slate-400">IMDb</dt>
-                    <dd>
-                      <a
-                        href={`https://www.imdb.com/title/${detail.imdb_id}/`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-mono text-amber-300 hover:underline"
-                      >
-                        {detail.imdb_id}
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </dd>
-                  </div>
-                )}
-              </dl>
-            </div>
-          </section>
-        </div>
-
-        {/* Similar Recommendations */}
+        {/* Pure Cinema Poster Gallery */}
         {similarItems.length > 0 && (
-          <section className="border-t border-white/8 pt-8">
-            <div className="mb-4 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-[#6E8EFB]" />
-                <h2 className="text-lg font-extrabold text-white">同类精选推荐</h2>
-              </div>
+          <section>
+            <div className="mb-5 flex items-baseline justify-between gap-4">
+              <h2 className="text-xl font-semibold tracking-[-0.02em] text-[#F5F5F7]">
+                同类精选推荐
+              </h2>
               <Link
                 to={`/discover?category=${encodeURIComponent(detail.content_category || 'all')}${detail.genres[0] ? `&genre=${encodeURIComponent(detail.genres[0])}` : ''}`}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-400 hover:text-white"
+                className="inline-flex items-center gap-0.5 text-xs font-medium text-white/50 transition hover:text-white"
               >
-                查看更多
+                查看全部
                 <ChevronRight className="h-3.5 w-3.5" />
               </Link>
             </div>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+            <div className="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
               {similarItems.map((item) => (
-                <PosterMediaCard key={item.id} item={item} />
+                <PosterMediaCard key={item.id} item={item} variant="cinema" />
               ))}
             </div>
           </section>

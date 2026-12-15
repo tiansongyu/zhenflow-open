@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpDown, Compass, Loader2, Sparkles, Star } from 'lucide-react';
+import { ArrowUpDown, Compass, Loader2, Star } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -165,25 +165,20 @@ export function WatchlistPage() {
       <section className="grid overflow-hidden rounded-3xl border border-white/10 bg-[#12151E] shadow-2xl lg:grid-cols-[1.1fr_0.9fr]">
         <div className="flex flex-col justify-center gap-4 p-6 sm:p-8">
           <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-bold text-amber-200">
-              <Sparkles className="h-3 w-3" />
-              {isGuest ? '游客本地片单 · 登录后自动合并' : '个人片单 · 多端实时同步'}
-            </div>
-            <h1 className="mt-2.5 text-2xl font-black tracking-tight text-white sm:text-3xl">
+            <h1 className="text-2xl font-black tracking-tight text-white sm:text-3xl">
               我的片单
             </h1>
-            <p className="mt-1 text-xs leading-relaxed text-slate-400 sm:text-sm">
-              已加入 <b className="tabular-nums text-white">{items.length}</b> 部影视内容，
-              支持按分类、观影状态与评分快速整理。
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-400 sm:text-sm">
+              共 <b className="tabular-nums text-white">{items.length}</b> 部影视作品
             </p>
             {isGuest && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/25 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-100">
-                <span>当前收藏暂存在本机浏览器，登录或注册后将自动同步至云端。</span>
+                <span>登录后可永久保留片单记录</span>
                 <Link
                   to="/login?redirect=%2Fwatchlist"
                   className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-extrabold text-[#08090C] hover:bg-slate-200"
                 >
-                  登录合并
+                  登录
                 </Link>
               </div>
             )}

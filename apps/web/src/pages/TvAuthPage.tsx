@@ -62,7 +62,7 @@ export function TvAuthPage() {
             <CheckCircle2 className="mx-auto h-11 w-11 text-emerald-400" />
             <div className="text-base font-bold text-white">已授权登录「{approvedDevice}」</div>
             <p className="text-xs leading-relaxed text-slate-300">
-              电视端将在 2 秒内自动进入首页，您的观影记录、收藏和播放偏好均已自动同步。
+              电视端将在 2 秒内自动进入首页，您的观影记录、收藏和夸克直连通道均已自动同步。
             </p>
             <Link
               to="/"

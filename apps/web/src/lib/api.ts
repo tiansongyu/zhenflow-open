@@ -17,6 +17,8 @@ import type {
   QuarkQrStartResponse,
   RegistryEntry,
   SandboxPurgeResponse,
+  SearchHistoryEntry,
+  SearchHistoryListResponse,
   SearchResponse,
   SendSmsCodeResponse,
   SmsAuthResponse,
@@ -253,6 +255,7 @@ export const api = {
     merged_watchlist: number;
     merged_progress: number;
     merged_history: number;
+    merged_search_history: number;
     preferences_applied: boolean;
   }> {
     return request('/api/v1/me/merge-guest', {
@@ -342,6 +345,31 @@ export const api = {
     return request<void>('/api/v1/me/history', { method: 'DELETE' });
   },
 
+  async getSearchHistory(limit = 200, offset = 0): Promise<SearchHistoryListResponse> {
+    const qs = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    return request<SearchHistoryListResponse>(`/api/v1/me/search-history?${qs.toString()}`);
+  },
+
+  async addSearchHistory(query: string): Promise<SearchHistoryEntry> {
+    return request<SearchHistoryEntry>('/api/v1/me/search-history', {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    });
+  },
+
+  async deleteSearchHistoryEntry(id: string) {
+    return request<void>(`/api/v1/me/search-history/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async clearSearchHistory() {
+    return request<void>('/api/v1/me/search-history', { method: 'DELETE' });
+  },
+
   async reportProgress(
     itemId: string,
     payload: {
@@ -392,6 +420,23 @@ export const api = {
     return res.accounts ?? [];
   },
 
+  async getSharedQuarkStatus(): Promise<{
+    enabled: boolean;
+    is_vip: boolean;
+    has_tv: boolean;
+    has_web: boolean;
+  }> {
+    return request<{
+      enabled: boolean;
+      is_vip: boolean;
+      has_tv: boolean;
+      has_web: boolean;
+    }>('/api/v1/cloud/shared-status', {
+      skipAuthRefresh: true,
+      skipUnauthorizedCallback: true,
+    });
+  },
+
   async refreshQuarkAccounts(): Promise<CloudAccountSummary[]> {
     const res = await request<{ accounts: CloudAccountSummary[] }>('/api/v1/me/cloud/quark/refresh', {
       method: 'POST',
@@ -414,8 +459,9 @@ export const api = {
   },
 
   // 3. Home, Catalog, Search, Media, Playback
-  async getHome(region = 'US', locale = 'zh-CN') {
+  async getHome(region = 'US', locale = 'zh-CN', seed?: string) {
     const qs = new URLSearchParams({ region, locale });
+    if (seed) qs.set('seed', seed);
     return request<HomeResponse>(`/api/v1/home?${qs.toString()}`);
   },
 
@@ -427,6 +473,7 @@ export const api = {
     platform?: string;
     playable_only?: boolean;
     sort?: string;
+    seed?: string;
     limit?: number;
     offset?: number;
   }) {
@@ -438,6 +485,7 @@ export const api = {
     if (params.platform) qs.set('platform', params.platform);
     if (params.playable_only !== undefined) qs.set('playable_only', String(params.playable_only));
     if (params.sort) qs.set('sort', params.sort);
+    if (params.seed) qs.set('seed', params.seed);
     qs.set('limit', String(params.limit ?? 24));
     qs.set('offset', String(params.offset ?? 0));
     return request<CatalogResponse>(`/api/v1/catalog?${qs.toString()}`);
@@ -472,8 +520,9 @@ export const api = {
     return request<SearchResponse>(`/api/v1/search?${qs.toString()}`);
   },
 
-  async getMediaDetail(id: string, locale = 'zh-CN') {
+  async getMediaDetail(id: string, locale = 'zh-CN', opts?: { bundle?: boolean }) {
     const qs = new URLSearchParams({ locale });
+    if (opts?.bundle) qs.set('bundle', 'true');
     return request<MediaDetail>(`/api/v1/media/${encodeURIComponent(id)}?${qs.toString()}`);
   },
 
@@ -554,6 +603,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ reason }),
     });
+  },
+
+  async pingGuestActivity(): Promise<number> {
+    const headers = new Headers();
+    if (accessTokenCache) {
+      headers.set('Authorization', `Bearer ${accessTokenCache}`);
+    }
+    const res = await fetch('/api/v1/guest/activity', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+    });
+    return res.status;
   },
 
   async getItemSubtitles(itemId: string) {

@@ -11,8 +11,22 @@ import {
   updateGuestState,
   type GuestState,
 } from '../lib/guestStore';
-import { mergeGuestSearchHistoryIntoUser } from '../lib/searchHistory';
+import { clearSearchHistory, loadSearchHistory } from '../lib/searchHistory';
 import type { CloudAccountSummary, MeProfile, UserPreferences } from '../types/api';
+
+export interface SharedQuarkStatus {
+  enabled: boolean;
+  is_vip: boolean;
+  has_tv: boolean;
+  has_web: boolean;
+}
+
+const DEFAULT_SHARED_QUARK: SharedQuarkStatus = {
+  enabled: false,
+  is_vip: false,
+  has_tv: false,
+  has_web: false,
+};
 
 interface AuthContextValue {
   user: MeProfile | null;
@@ -24,6 +38,7 @@ interface AuthContextValue {
   preferences: UserPreferences;
   updateGuestPreferences: (patch: Partial<UserPreferences>) => UserPreferences;
   cloudAccounts: CloudAccountSummary[];
+  sharedQuark: SharedQuarkStatus;
   isLoading: boolean;
   quarkDrawerOpen: boolean;
   openQuarkDrawer: (onBound?: () => void) => void;
@@ -53,6 +68,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     () => loadGuestState().preferences ?? DEFAULT_PREFS,
   );
   const [cloudAccounts, setCloudAccounts] = useState<CloudAccountSummary[]>([]);
+  const [sharedQuark, setSharedQuark] = useState<SharedQuarkStatus>(DEFAULT_SHARED_QUARK);
   const [isLoading, setIsLoading] = useState(true);
   const [quarkDrawerOpen, setQuarkDrawerOpen] = useState(false);
   const [mergeNotice, setMergeNotice] = useState<string | null>(null);
@@ -81,6 +97,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (mergeTimerRef.current !== null) {
       window.clearTimeout(mergeTimerRef.current);
       mergeTimerRef.current = null;
+    }
+  }, []);
+
+  const refreshSharedQuark = useCallback(async (): Promise<SharedQuarkStatus> => {
+    try {
+      const status = await api.getSharedQuarkStatus();
+      setSharedQuark(status);
+      return status;
+    } catch {
+      setSharedQuark(DEFAULT_SHARED_QUARK);
+      return DEFAULT_SHARED_QUARK;
     }
   }, []);
 
@@ -124,35 +151,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     (async () => {
       setIsLoading(true);
-      await refreshMe();
+      await Promise.all([refreshMe(), refreshSharedQuark()]);
       setIsLoading(false);
     })();
-  }, [queryClient, refreshMe]);
+  }, [queryClient, refreshMe, refreshSharedQuark]);
 
   const completeAuthSession = useCallback(
     async (isNewAccount: boolean) => {
       const localGuest = loadGuestState();
+      const guestSearchTerms = loadSearchHistory(null);
       let mergedSummary: {
         merged_watchlist: number;
         merged_progress: number;
         merged_history: number;
+        merged_search_history: number;
       } | null = null;
 
-      if (hasGuestMergeableData(localGuest)) {
+      if (hasGuestMergeableData(localGuest) || guestSearchTerms.length > 0) {
         try {
-          const payload = buildGuestMergePayload(localGuest, isNewAccount);
+          const payload = {
+            ...buildGuestMergePayload(localGuest, isNewAccount),
+            search_history: guestSearchTerms,
+          };
           const res = await api.mergeGuestData(payload);
           mergedSummary = res;
           clearGuestState();
+          clearSearchHistory(null);
         } catch {
           // Keep local guest data intact so a retry or next login never loses records.
         }
       }
 
-      const me = await refreshMe();
-      if (me?.id) {
-        mergeGuestSearchHistoryIntoUser(me.id);
-      }
+      await refreshMe();
 
       if (mergedSummary) {
         const parts: string[] = [];
@@ -162,8 +192,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (mergedSummary.merged_progress > 0) {
           parts.push(`${mergedSummary.merged_progress} 条观看进度`);
         }
+        if (mergedSummary.merged_search_history > 0) {
+          parts.push(`${mergedSummary.merged_search_history} 条搜索记录`);
+        }
         if (parts.length > 0) {
-          showMergeNotice(`已为你将游客记录（${parts.join('、')}）无缝合并到云端账号`);
+          showMergeNotice(`已保留此前的记录（${parts.join('、')}）`);
         }
       }
 
@@ -264,6 +297,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         preferences,
         updateGuestPreferences,
         cloudAccounts,
+        sharedQuark,
         isLoading,
         quarkDrawerOpen,
         openQuarkDrawer,

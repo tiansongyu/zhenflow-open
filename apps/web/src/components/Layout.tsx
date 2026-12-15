@@ -26,12 +26,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { buildImageCandidates, getCategoryLabel } from '../lib/format';
-import {
-  addSearchHistoryTerm,
-  clearSearchHistory,
-  loadSearchHistory,
-  removeSearchHistoryTerm,
-} from '../lib/searchHistory';
+import { useSearchHistory } from '../lib/useSearchHistory';
 import { useAuth } from '../contexts/AuthContext';
 import { usePwaInstall } from '../contexts/PwaInstallContext';
 import type { SuggestItem } from '../types/api';
@@ -49,6 +44,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     dismissMergeNotice,
     preferences,
     cloudAccounts,
+    sharedQuark,
     openQuarkDrawer,
     logout,
   } = useAuth();
@@ -63,7 +59,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const [suggestLoading, setSuggestLoading] = useState(false);
   const [activeIdx, setActiveIdx] = useState(-1);
   const [searchFocused, setSearchFocused] = useState(false);
-  const [searchHistory, setSearchHistory] = useState<string[]>(() => loadSearchHistory(user?.id));
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const {
+    items: searchHistoryItems,
+    total: searchHistoryTotal,
+    recordSearch,
+    removeEntry: removeSearchHistoryEntry,
+    clearAll: clearAllSearchHistory,
+    refresh: refreshSearchHistory,
+  } = useSearchHistory();
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -77,10 +81,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const isWatchRoute = location.pathname.startsWith('/watch/');
   const isSearchRoute = location.pathname === '/search';
-
-  useEffect(() => {
-    setSearchHistory(loadSearchHistory(user?.id));
-  }, [user?.id]);
 
   // Global `/` and Cmd/Ctrl+K hotkey to focus top search bar from anywhere
   useEffect(() => {
@@ -150,12 +150,24 @@ export function Layout({ children }: { children: React.ReactNode }) {
     };
   }, [query, preferences.preferred_locale]);
 
+  // Auto-reset 2-step search history clear confirmation
+  useEffect(() => {
+    if (!confirmClearHistory) return;
+    const timer = window.setTimeout(() => setConfirmClearHistory(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClearHistory]);
+
+  useEffect(() => {
+    if (searchHistoryTotal === 0) setConfirmClearHistory(false);
+  }, [searchHistoryTotal]);
+
   // Outside click closes dropdowns
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
         setSuggestOpen(false);
         setSearchFocused(false);
+        setConfirmClearHistory(false);
       }
       if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
         setAccountMenuOpen(false);
@@ -168,7 +180,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const executeSearch = (term: string) => {
     const trimmed = term.trim();
     if (!trimmed) return;
-    setSearchHistory((prev) => addSearchHistoryTerm(trimmed, prev, user?.id));
+    recordSearch(trimmed);
     setQuery(trimmed);
     setSuggestOpen(false);
     setSearchFocused(false);
@@ -191,6 +203,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     } else if (e.key === 'Enter' && activeIdx >= 0) {
       e.preventDefault();
       const picked = suggestions[activeIdx];
+      recordSearch(picked.title, { persist: true });
       setSuggestOpen(false);
       setSearchFocused(false);
       navigate(`/media/${picked.id}`);
@@ -257,17 +270,36 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   onChange={(e) => setQuery(e.target.value)}
                   onFocus={() => {
                     setSearchFocused(true);
-                    setSearchHistory(loadSearchHistory(user?.id));
+                    refreshSearchHistory();
                     if (suggestions.length > 0) setSuggestOpen(true);
                   }}
                   onKeyDown={handleSearchKeyDown}
                   placeholder="搜片名、演员或拼音首字母…"
-                  className="w-full rounded-full border border-white/12 bg-[#141720]/90 py-1.5 pl-9 pr-9 text-xs text-white placeholder:text-slate-400 transition focus:border-[#6E8EFB] focus:bg-[#141720] focus:outline-none focus:ring-2 focus:ring-[#6E8EFB]/25"
+                  className={`w-full rounded-full border border-white/12 bg-[#141720]/90 py-1.5 pl-9 text-xs text-white placeholder:text-slate-400 transition focus:border-[#6E8EFB] focus:bg-[#141720] focus:outline-none focus:ring-2 focus:ring-[#6E8EFB]/25 ${
+                    !query && searchHistoryTotal > 0 ? 'pr-14' : 'pr-9'
+                  }`}
                 />
                 {!query && (
-                  <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-white/15 bg-white/6 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-400">
-                    /
-                  </kbd>
+                  <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
+                    {searchHistoryTotal > 0 && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setSearchFocused(true);
+                          setConfirmClearHistory(true);
+                        }}
+                        title="清空全部搜索记录"
+                        aria-label="清空全部搜索记录"
+                        className="rounded p-0.5 text-slate-500/70 opacity-50 transition hover:opacity-100 hover:text-rose-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                    <kbd className="pointer-events-none rounded border border-white/15 bg-white/6 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-400">
+                      /
+                    </kbd>
+                  </div>
                 )}
                 {query && (
                   <button
@@ -287,46 +319,85 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </form>
 
               {/* Recent Search History Dropdown */}
-              {searchFocused && !query.trim() && searchHistory.length > 0 && (
+              {searchFocused && !query.trim() && searchHistoryItems.length > 0 && (
                 <div className="zf-glass-strong absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-2xl p-3 shadow-2xl">
                   <div className="mb-2 flex items-center justify-between text-[11px]">
                     <span className="inline-flex items-center gap-1.5 font-bold text-slate-400">
                       <Clock className="h-3 w-3" />
                       最近搜索
+                      {searchHistoryTotal > 0 && (
+                        <span className="font-normal tabular-nums text-slate-500">
+                          ({searchHistoryTotal})
+                        </span>
+                      )}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setSearchHistory(clearSearchHistory(user?.id))}
-                      className="inline-flex items-center gap-1 text-slate-400 transition hover:text-rose-300"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      清空
-                    </button>
+                    {confirmClearHistory ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmClearHistory(false);
+                            void clearAllSearchHistory();
+                          }}
+                          className="rounded-full border border-rose-400/40 bg-rose-500/20 px-2 py-0.5 font-semibold text-rose-200 transition hover:bg-rose-500/30"
+                        >
+                          确认清空
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearHistory(false)}
+                          className="text-slate-400 transition hover:text-white"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearHistory(true)}
+                        className="inline-flex items-center gap-1 text-slate-500/80 transition hover:text-rose-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        清空
+                      </button>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {searchHistory.map((term) => (
+                    {searchHistoryItems.slice(0, 10).map((entry) => (
                       <div
-                        key={term}
+                        key={entry.id}
                         className="inline-flex items-center overflow-hidden rounded-full border border-white/12 bg-white/[0.05] text-xs text-slate-200 transition hover:border-white/25 hover:bg-white/10"
                       >
                         <button
                           type="button"
-                          onClick={() => executeSearch(term)}
+                          onClick={() => executeSearch(entry.query)}
                           className="px-2.5 py-1 font-medium hover:text-white"
                         >
-                          {term}
+                          {entry.query}
                         </button>
                         <button
                           type="button"
-                          onClick={() => setSearchHistory((prev) => removeSearchHistoryTerm(term, prev, user?.id))}
-                          aria-label={`删除历史记录 ${term}`}
-                          className="pr-2 text-slate-500 hover:text-white"
+                          onClick={() => void removeSearchHistoryEntry(entry)}
+                          aria-label={`删除历史记录 ${entry.query}`}
+                          className="pr-2 text-slate-500 hover:text-rose-300"
                         >
                           <X className="h-3 w-3" />
                         </button>
                       </div>
                     ))}
                   </div>
+                  {searchHistoryTotal > 10 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchFocused(false);
+                        navigate('/search');
+                      }}
+                      className="mt-2.5 flex w-full items-center justify-center rounded-xl bg-white/[0.04] py-1.5 text-[11px] font-semibold text-[#93B4FF] transition hover:bg-white/[0.08]"
+                    >
+                      查看全部 {searchHistoryTotal} 条搜索记录 →
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -346,7 +417,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                           key={item.id}
                           type="button"
                           onClick={() => {
-                            setSearchHistory((prev) => addSearchHistoryTerm(item.title, prev, user?.id));
+                            recordSearch(item.title, { persist: true });
                             setSuggestOpen(false);
                             setSearchFocused(false);
                             navigate(`/media/${item.id}`);
@@ -433,27 +504,43 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => openQuarkDrawer()}
-                title={activeQuark ? '扩展存储通道已连接' : '扩展存储通道'}
+                title={
+                  activeQuark
+                    ? '个人夸克网盘已连接'
+                    : sharedQuark.enabled
+                      ? '已默认使用全站共享夸克会员，点击可登录个人夸克覆盖'
+                      : '绑定夸克网盘'
+                }
                 className={`inline-flex flex-shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 ${
                   activeQuark
                     ? 'border-emerald-400/35 bg-emerald-950/70 text-emerald-200 hover:bg-emerald-900/75'
-                    : reauthQuark
-                      ? 'border-amber-400/45 bg-amber-950/75 text-amber-200 hover:bg-amber-900/80'
-                      : 'border-white/15 bg-white/6 text-slate-300 hover:bg-white/12 hover:text-white'
+                    : sharedQuark.enabled
+                      ? 'border-amber-400/35 bg-amber-950/55 text-amber-200 hover:bg-amber-900/65'
+                      : reauthQuark
+                        ? 'border-amber-400/45 bg-amber-950/75 text-amber-200 hover:bg-amber-900/80'
+                        : 'border-white/15 bg-white/6 text-slate-300 hover:bg-white/12 hover:text-white'
                 }`}
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
                     activeQuark
                       ? 'bg-emerald-400 shadow-[0_0_8px_#34D399]'
-                      : reauthQuark
+                      : sharedQuark.enabled
                         ? 'bg-amber-400 shadow-[0_0_8px_#FBBF24]'
-                        : 'bg-slate-400'
+                        : reauthQuark
+                          ? 'bg-amber-400 shadow-[0_0_8px_#FBBF24]'
+                          : 'bg-slate-400'
                   }`}
                 />
                 <Cloud className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">
-                  {activeQuark ? '通道已连' : reauthQuark ? '需重连通道' : '存储通道'}
+                  {activeQuark
+                    ? '夸克已连'
+                    : sharedQuark.enabled
+                      ? '共享夸克'
+                      : reauthQuark
+                        ? '需重绑夸克'
+                        : '绑定夸克'}
                 </span>
               </button>
             )}
@@ -461,6 +548,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
             {/* Guest Controls: Lightweight Prefs + Login/Merge Pill */}
             {isGuest && (
               <div className="flex items-center gap-1.5">
+                {sharedQuark.enabled && (
+                  <Link
+                    to={loginRedirectUrl}
+                    title="游客当前默认使用全站共享夸克会员播放；登录并绑定个人夸克后可覆盖默认通道"
+                    className="hidden items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-950/55 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-900/65 md:inline-flex"
+                  >
+                    <span className="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_#FBBF24]" />
+                    <Cloud className="h-3.5 w-3.5" />
+                    <span>共享夸克</span>
+                  </Link>
+                )}
                 <button
                   type="button"
                   onClick={() => setPrefsOpen(true)}
@@ -475,7 +573,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-extrabold text-[#08090C] shadow transition hover:bg-slate-200"
                 >
                   <LogIn className="h-3.5 w-3.5" />
-                  <span>{guestPendingCount > 0 ? '登录同步' : '登录'}</span>
+                  <span>登录</span>
                   {guestPendingCount > 0 && (
                     <span className="rounded-full bg-[#6E8EFB] px-1.5 py-0.2 text-[10px] font-black text-white">
                       {guestPendingCount > 99 ? '99+' : guestPendingCount}
@@ -554,7 +652,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                         className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-white/10"
                       >
                         <Sparkles className="h-4 w-4 text-emerald-400" />
-                        扩展存储通道管理
+                        夸克网盘管理
                       </button>
                       <button
                         type="button"

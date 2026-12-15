@@ -233,6 +233,8 @@ export interface MediaDetail {
   default_item_id?: string | null;
   source_summary: SourceSummary;
   related_versions?: RelatedMediaVersionDto[];
+  initial_items?: MediaItemsResponse | null;
+  initial_sources?: ItemSourcesResponse | null;
 }
 
 export interface PlayableItemDto {
@@ -422,6 +424,20 @@ export interface SearchResponse {
   items: MediaCard[];
   people: PersonCard[];
   total: number;
+}
+
+export interface SearchHistoryEntry {
+  id: string;
+  query: string;
+  search_count: number;
+  first_searched_at: string;
+  last_searched_at: string;
+}
+
+export interface SearchHistoryListResponse {
+  items: SearchHistoryEntry[];
+  total: number;
+  has_more: boolean;
 }
 
 export interface CatalogResponse {

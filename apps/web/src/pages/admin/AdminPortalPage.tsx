@@ -11,6 +11,7 @@ import {
   Crown,
   Database,
   Eye,
+  Globe,
   HardDrive,
   History,
   Laptop,
@@ -33,6 +34,7 @@ import {
   adminApi,
   AdminApiError,
   type AdminActor,
+  type AdminGuestVisitDto,
   type AdminUserListItem,
 } from '../../lib/adminApi';
 import { formatBytes } from '../../lib/format';
@@ -42,19 +44,90 @@ import { AdminLoginView } from './AdminLoginView';
 import { AdminSourceQualityPanel } from './AdminSourceQualityPanel';
 import { AdminUserDetailDrawer } from './AdminUserDetailDrawer';
 
-type NavSection = 'overview' | 'users' | 'sessions' | 'cloud' | 'sources' | 'ops' | 'audit';
+type NavSection =
+  | 'overview'
+  | 'users'
+  | 'sessions'
+  | 'cloud'
+  | 'sources'
+  | 'ops'
+  | 'audit';
 
-function formatTime(iso?: string | null): string {
-  if (!iso) return '—';
+function formatTime(iso?: string | null, emptyLabel = '—'): string {
+  if (!iso) return emptyLabel;
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
+  if (Number.isNaN(d.getTime())) return emptyLabel;
   return d.toLocaleString('zh-CN', {
+    year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
     hour12: false,
   });
+}
+
+function GuestRecentList({
+  visits,
+  loading,
+}: {
+  visits: AdminGuestVisitDto[];
+  loading: boolean;
+}) {
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-6 text-slate-400">
+        <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+      </div>
+    );
+  }
+  if (visits.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-white/10 bg-[#131926]/60 px-4 py-5 text-center text-xs text-slate-500">
+        近 24 小时暂无匿名游客访问记录
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {visits.map((g, idx) => (
+        <div
+          key={`${g.visit_started_at}-${g.last_seen_at}-${idx}`}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/6 bg-[#131926] px-3.5 py-2.5 text-xs"
+        >
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                g.online
+                  ? 'bg-cyan-500/20 text-cyan-300'
+                  : 'bg-white/10 text-slate-400'
+              }`}
+            >
+              {g.online && <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />}
+              {g.online ? '活跃游客' : '已离开'}
+            </span>
+            <span className="text-[11px] text-slate-400">
+              匿名浏览器 #{idx + 1}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] tabular-nums text-slate-400">
+            <span className="text-slate-200">
+              最近访问：{formatTime(g.last_seen_at)}
+            </span>
+            <span className="text-slate-500">
+              本次进入：{formatTime(g.visit_started_at)}
+            </span>
+            {g.previous_seen_at && (
+              <span className="text-slate-500">
+                上次访问：{formatTime(g.previous_seen_at)}
+              </span>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function AdminPortalPage() {
@@ -110,6 +183,15 @@ export function AdminPortalPage() {
     enabled: Boolean(admin),
   });
 
+  const guestsQuery = useQuery({
+    queryKey: ['admin-guests'],
+    queryFn: () => adminApi.getGuests(),
+    enabled: Boolean(admin),
+    refetchInterval: 30_000,
+  });
+
+  const [guestsExpanded, setGuestsExpanded] = useState(false);
+
   const usersQuery = useQuery({
     queryKey: ['admin-users', userSearch, roleFilter, statusFilter],
     queryFn: () =>
@@ -136,7 +218,7 @@ export function AdminPortalPage() {
   const cloudQuery = useQuery({
     queryKey: ['admin-cloud-accounts'],
     queryFn: () => adminApi.listCloudAccounts(),
-    enabled: Boolean(admin) && section === 'cloud',
+    enabled: Boolean(admin) && (section === 'cloud' || section === 'overview'),
   });
 
   const auditQuery = useQuery({
@@ -147,6 +229,7 @@ export function AdminPortalPage() {
 
   const refreshAll = () => {
     queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
+    queryClient.invalidateQueries({ queryKey: ['admin-guests'] });
     queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     queryClient.invalidateQueries({ queryKey: ['admin-sessions'] });
     queryClient.invalidateQueries({ queryKey: ['admin-cloud-accounts'] });
@@ -157,6 +240,24 @@ export function AdminPortalPage() {
     await adminApi.logout();
     setAdmin(null);
     queryClient.clear();
+  };
+
+  const handleSetSharedQuark = async (ownerUserId: string | null, ownerLabel?: string) => {
+    setActionBusy(true);
+    try {
+      await adminApi.setSharedQuarkDefault(ownerUserId);
+      showToast(
+        'ok',
+        ownerUserId
+          ? `已将 ${ownerLabel || '该账号'} 的夸克会员设为全站默认共享（含游客）`
+          : '已一键取消全站默认共享夸克设定',
+      );
+      refreshAll();
+    } catch (err) {
+      showToast('err', err instanceof AdminApiError ? err.message : '更新共享夸克设定失败');
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const handleToggleUserStatus = async (u: AdminUserListItem) => {
@@ -208,6 +309,8 @@ export function AdminPortalPage() {
     return <AdminLoginView onSuccess={(actor) => setAdmin(actor)} />;
   }
 
+  const guestsData = guestsQuery.data;
+
   const navItems: { id: NavSection; label: string; icon: typeof Users; badge?: number }[] = [
     { id: 'overview', label: '总览仪表盘', icon: LayoutDashboard },
     { id: 'users', label: '用户管理', icon: Users, badge: overviewQuery.data?.stats.total_users },
@@ -229,6 +332,7 @@ export function AdminPortalPage() {
   ];
 
   const stats = overviewQuery.data?.stats;
+  const sharedDefault = cloudQuery.data?.shared_default;
 
   return (
     <div className="flex min-h-[100dvh] bg-[#06080D] text-slate-100">
@@ -392,31 +496,40 @@ export function AdminPortalPage() {
           {section === 'overview' && (
             <div className="space-y-6">
               {/* KPI Grid */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
                   {
-                    label: '总用户数',
-                    value: stats?.total_users ?? '—',
-                    sub: `正常 ${stats?.active_users ?? 0} · 管理员 ${stats?.admin_users ?? 0}`,
-                    color: 'text-[#8FA8FF]',
+                    label: '活跃游客 (15m)',
+                    value: guestsData?.online_guests ?? '—',
+                    sub: `24h 独立游客 ${guestsData?.dau_guests ?? 0} · 按浏览器去重`,
+                    color: 'text-cyan-300',
                   },
                   {
-                    label: '当前在线人数 (15m)',
+                    label: '当前在线账号 (15m)',
                     value: stats?.online_users ?? '—',
                     sub: `24h 活跃 ${stats?.dau_users ?? 0} 人 · 有效凭证 ${stats?.active_sessions ?? 0}`,
                     color: 'text-emerald-400',
                   },
                   {
+                    label: '总注册用户',
+                    value: stats?.total_users ?? '—',
+                    sub: `正常 ${stats?.active_users ?? 0} · 管理员 ${stats?.admin_users ?? 0}`,
+                    color: 'text-[#8FA8FF]',
+                  },
+                  {
                     label: '绑定夸克账号',
                     value: stats?.total_cloud_accounts ?? '—',
-                    sub: `在线 ${stats?.active_cloud_accounts ?? 0} · SVIP ${stats?.vip_cloud_accounts ?? 0}`,
+                    sub: sharedDefault?.enabled
+                      ? `全站共享 @${sharedDefault.owner_username} · SVIP ${stats?.vip_cloud_accounts ?? 0}`
+                      : `在线 ${stats?.active_cloud_accounts ?? 0} · SVIP ${stats?.vip_cloud_accounts ?? 0}`,
                     color: 'text-amber-300',
+                    onClick: () => setSection('cloud'),
                   },
                   {
                     label: '沙盒转存总量',
                     value: stats ? formatBytes(stats.total_sandbox_bytes) : '—',
                     sub: '/ZhenFlow_Cache',
-                    color: 'text-cyan-300',
+                    color: 'text-sky-300',
                   },
                   {
                     label: '累计观影记录',
@@ -428,12 +541,15 @@ export function AdminPortalPage() {
                     label: '片库作品 / 片源',
                     value: stats?.total_media ?? '—',
                     sub: `有效片源 ${stats?.total_sources ?? 0}`,
-                    color: 'text-rose-300',
+                    color: 'text-indigo-300',
                   },
                 ].map((kpi) => (
                   <div
                     key={kpi.label}
-                    className="rounded-2xl border border-white/10 bg-[#0E131E] p-4"
+                    onClick={kpi.onClick}
+                    className={`rounded-2xl border border-white/10 bg-[#0E131E] p-4 ${
+                      kpi.onClick ? 'cursor-pointer transition hover:border-[#6E8EFB]/45' : ''
+                    }`}
                   >
                     <div className="text-[11px] font-semibold text-slate-400">{kpi.label}</div>
                     <div className={`mt-1.5 text-2xl font-black tabular-nums ${kpi.color}`}>
@@ -448,7 +564,7 @@ export function AdminPortalPage() {
                 {/* Recent Active Users */}
                 <div className="rounded-2xl border border-white/10 bg-[#0E131E] p-5 lg:col-span-7">
                   <div className="mb-4 flex items-center justify-between">
-                    <h2 className="text-sm font-bold text-white">最近活跃用户</h2>
+                    <h2 className="text-sm font-bold text-white">最近活跃账号</h2>
                     <button
                       type="button"
                       onClick={() => setSection('users')}
@@ -483,8 +599,10 @@ export function AdminPortalPage() {
                             </div>
                           </div>
                         </div>
-                        <div className="text-right text-[11px] text-slate-400">
-                          <div>{formatTime(u.last_login_at)}</div>
+                        <div className="text-right text-[11px] tabular-nums text-slate-400">
+                          <div className="text-slate-200">
+                            上次登录：{formatTime(u.last_login_at, '尚未登录')}
+                          </div>
                           <span
                             className={
                               u.status === 'active' ? 'text-emerald-400' : 'text-rose-400'
@@ -498,8 +616,26 @@ export function AdminPortalPage() {
                   </div>
                 </div>
 
-                {/* Device Breakdown & Audits */}
+                {/* Guest Activity, Device Breakdown & Audits */}
                 <div className="space-y-6 lg:col-span-5">
+                  <div className="rounded-2xl border border-white/10 bg-[#0E131E] p-5">
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Globe className="h-4 w-4 text-cyan-400" />
+                        <h2 className="text-sm font-bold text-white">最近活跃游客</h2>
+                      </div>
+                      <span className="text-[11px] tabular-nums text-cyan-300">
+                        15m 在线 {guestsData?.online_guests ?? 0} · 24h {guestsData?.dau_guests ?? 0}
+                      </span>
+                    </div>
+                    <p className="mb-3 text-[11px] text-slate-500">
+                      游客无账号登录记录，按匿名浏览器去重并显示最近访问时间。
+                    </p>
+                    <GuestRecentList
+                      visits={guestsData?.recent_guests ?? []}
+                      loading={guestsQuery.isLoading}
+                    />
+                  </div>
                   <div className="rounded-2xl border border-white/10 bg-[#0E131E] p-5">
                     <h2 className="mb-3 text-sm font-bold text-white">终端设备分布</h2>
                     <div className="space-y-2.5">
@@ -563,6 +699,69 @@ export function AdminPortalPage() {
 
           {section === 'users' && (
             <div className="space-y-4">
+              {/* Live Visitor & Account Activity Summary */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border border-cyan-400/20 bg-[#0E131E] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cyan-200">
+                      <Globe className="h-3.5 w-3.5 text-cyan-400" />
+                      当前活跃游客 (15m)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setGuestsExpanded((prev) => !prev)}
+                      className="text-[11px] font-semibold text-cyan-300 hover:underline"
+                    >
+                      {guestsExpanded ? '收起访问明细' : '查看访问时间'}
+                    </button>
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-2.5">
+                    <span className="text-2xl font-black tabular-nums text-cyan-300">
+                      {guestsData?.online_guests ?? '—'}
+                    </span>
+                    <span className="text-[11px] tabular-nums text-slate-400">
+                      24h 独立游客 {guestsData?.dau_guests ?? 0} · 按浏览器去重
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-white/10 bg-[#0E131E] p-4">
+                  <div className="text-[11px] font-semibold text-slate-400">
+                    当前在线账号 (15m)
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-2.5">
+                    <span className="text-2xl font-black tabular-nums text-emerald-400">
+                      {stats?.online_users ?? '—'}
+                    </span>
+                    <span className="text-[11px] tabular-nums text-slate-400">
+                      24h 活跃 {stats?.dau_users ?? 0} · 总注册 {stats?.total_users ?? 0}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {guestsExpanded && (
+                <div className="rounded-2xl border border-cyan-400/20 bg-[#0E131E] p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-white">
+                        近 24 小时匿名游客访问记录（最近 8 条）
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        游客未登录账号，仅统计最近访问时间与本次进入时间，与下方账号登录时间分开展示。
+                      </div>
+                    </div>
+                    <span className="text-[11px] tabular-nums text-cyan-300">
+                      当前活跃 {guestsData?.online_guests ?? 0} / 24h {guestsData?.dau_guests ?? 0}
+                    </span>
+                  </div>
+                  <GuestRecentList
+                    visits={guestsData?.recent_guests ?? []}
+                    loading={guestsQuery.isLoading}
+                  />
+                </div>
+              )}
+
               {/* Filter Bar */}
               <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-[#0E131E] p-4">
                 <div className="relative min-w-[220px] flex-1">
@@ -608,7 +807,7 @@ export function AdminPortalPage() {
                       <th className="px-3 py-3">活跃设备</th>
                       <th className="px-3 py-3">夸克网盘 / 缓存</th>
                       <th className="px-3 py-3">历史 / 收藏</th>
-                      <th className="px-3 py-3">最近登录 / 注册</th>
+                      <th className="px-3 py-3">上次登录时间 / 注册</th>
                       <th className="px-4 py-3 text-right">操作</th>
                     </tr>
                   </thead>
@@ -712,9 +911,13 @@ export function AdminPortalPage() {
                               </span>
                             </div>
                           </td>
-                          <td className="px-3 py-3 text-[11px] text-slate-400">
-                            <div>登录：{formatTime(u.last_login_at)}</div>
-                            <div className="text-slate-500">注册：{formatTime(u.created_at)}</div>
+                          <td className="px-3 py-3 text-[11px] tabular-nums text-slate-400">
+                            <div className="whitespace-nowrap text-slate-200">
+                              上次登录：{formatTime(u.last_login_at, '尚未登录')}
+                            </div>
+                            <div className="whitespace-nowrap text-slate-500">
+                              注册时间：{formatTime(u.created_at)}
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -895,11 +1098,101 @@ export function AdminPortalPage() {
 
           {section === 'cloud' && (
             <div className="space-y-4">
+              {/* Global Shared Quark Default Banner */}
+              <div
+                className={`rounded-2xl border p-4 ${
+                  sharedDefault?.enabled
+                    ? 'border-amber-400/35 bg-gradient-to-r from-amber-500/12 via-[#0E131E] to-emerald-500/10'
+                    : 'border-white/10 bg-[#0E131E]'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Crown
+                        className={`h-4 w-4 ${
+                          sharedDefault?.enabled ? 'text-amber-300' : 'text-slate-500'
+                        }`}
+                      />
+                      <span className="text-sm font-extrabold text-white">
+                        全站默认共享夸克会员（含游客）
+                      </span>
+                      {sharedDefault?.enabled ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                          已开启共享
+                        </span>
+                      ) : (
+                        <span className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-400">
+                          未开启
+                        </span>
+                      )}
+                    </div>
+
+                    {sharedDefault?.enabled ? (
+                      <div className="space-y-0.5 text-xs text-slate-300">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>
+                            当前共享账号：
+                            <strong className="text-amber-200">
+                              {sharedDefault.owner_display_name || sharedDefault.owner_username}
+                            </strong>{' '}
+                            <span className="font-mono text-slate-400">
+                              @{sharedDefault.owner_username}
+                            </span>
+                          </span>
+                          {sharedDefault.is_vip && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                              SVIP
+                            </span>
+                          )}
+                          <span className="text-[11px] text-slate-400">
+                            可用通道：
+                            {[
+                              sharedDefault.has_web ? 'Web 转存' : null,
+                              sharedDefault.has_tv ? 'TV 直连' : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' + ')}
+                          </span>
+                          {sharedDefault.updated_at && (
+                            <span className="text-[11px] tabular-nums text-slate-500">
+                              更新于 {formatTime(sharedDefault.updated_at)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          所有注册账号与匿名游客默认使用该账号的夸克会员播放；若用户自行扫码/登录绑定个人夸克账号，将自动覆盖此默认通道。
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        当前未开启全站共享，所有用户需绑定本人夸克账号。可在下方任意在线夸克账号卡片点击「设为全站共享」一键开启。
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {sharedDefault?.enabled && (
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void handleSetSharedQuark(null)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/40 bg-rose-500/15 px-4 py-2 text-xs font-extrabold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        一键取消全站共享
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0E131E] p-4">
                 <div>
-                  <div className="text-sm font-bold text-white">全站夸克网盘绑定与保活中心</div>
+                  <div className="text-sm font-bold text-white">全站夸克网盘管理</div>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    后台每 6 小时自动对所有在线账号滚动续期 Cookie；也可在此一键立即全量保活或管理配额。
+                    系统每 6 小时自动检测并刷新所有在线账号的登录状态；也可在此一键刷新或管理缓存空间。
                   </p>
                 </div>
                 <button
@@ -911,11 +1204,11 @@ export function AdminPortalPage() {
                       const res = await adminApi.keepaliveAllCloudAccounts();
                       showToast(
                         'ok',
-                        `全量保活完成：有效 ${res.alive}，失效 ${res.expired}，临时波动 ${res.transient}`,
+                        `全部刷新完成：正常 ${res.alive}，已过期 ${res.expired}，网络波动 ${res.transient}`,
                       );
                       refreshAll();
                     } catch (err) {
-                      showToast('err', err instanceof AdminApiError ? err.message : '全量保活失败');
+                      showToast('err', err instanceof AdminApiError ? err.message : '全部刷新失败');
                     } finally {
                       setActionBusy(false);
                     }
@@ -923,7 +1216,7 @@ export function AdminPortalPage() {
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-400 px-4 py-2 text-xs font-extrabold text-[#06080D] hover:brightness-110 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${actionBusy ? 'animate-spin' : ''}`} />
-                  一键全量保活续期
+                  一键刷新全部登录状态
                 </button>
               </div>
 
@@ -967,10 +1260,40 @@ export function AdminPortalPage() {
                           >
                             {acc.auth_status}
                           </span>
+                          {sharedDefault?.enabled &&
+                            sharedDefault.owner_user_id === acc.user_id && (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 ring-1 ring-amber-400/35">
+                                全站默认共享
+                              </span>
+                            )}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {sharedDefault?.enabled &&
+                        sharedDefault.owner_user_id === acc.user_id ? (
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => void handleSetSharedQuark(null)}
+                            className="rounded-lg border border-rose-400/35 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                          >
+                            取消共享
+                          </button>
+                        ) : (
+                          acc.auth_status === 'active' && (
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() =>
+                                void handleSetSharedQuark(acc.user_id, acc.username)
+                              }
+                              className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+                            >
+                              设为全站共享
+                            </button>
+                          )
+                        )}
                         <button
                           type="button"
                           disabled={actionBusy}
@@ -978,17 +1301,17 @@ export function AdminPortalPage() {
                             setActionBusy(true);
                             try {
                               const r = await adminApi.refreshCloudAccount(acc.id);
-                              showToast('ok', `${acc.username} 保活结果：${r.status}`);
+                              showToast('ok', `${acc.username} 登录状态检测：${r.status}`);
                               refreshAll();
                             } catch (err) {
-                              showToast('err', err instanceof AdminApiError ? err.message : '保活失败');
+                              showToast('err', err instanceof AdminApiError ? err.message : '刷新登录状态失败');
                             } finally {
                               setActionBusy(false);
                             }
                           }}
                           className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
                         >
-                          续期
+                          刷新状态
                         </button>
                         <button
                           type="button"

@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Compass, Loader2, RefreshCw, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
+import { ChevronDown, ChevronUp, Compass, Loader2, RefreshCw, RotateCcw, Shuffle, SlidersHorizontal } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  buildHomeScopeKey,
+  getCurrentHourBucket,
+  msUntilNextHour,
+  resolveDiscoverVisitSeed,
+} from '../lib/homeFeed';
 import { useDocumentTitle } from '../lib/useDocumentTitle';
 import {
   ALL_CATALOG_CATEGORIES,
@@ -69,6 +76,7 @@ function FilterRow({
 }
 
 export function DiscoverPage() {
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const category: CatalogCategoryKey = normalizeCatalogCategory(searchParams.get('category'));
   const region = searchParams.get('region') || 'all';
@@ -76,6 +84,38 @@ export function DiscoverPage() {
   const year = searchParams.get('year') || 'all';
   const platform = searchParams.get('platform') || '';
   const sort = searchParams.get('sort') || 'popularity';
+  const isRandomizedSort = sort === 'popularity';
+
+  const [hourBucket, setHourBucket] = useState<number>(() => getCurrentHourBucket());
+  const scopeKey = buildHomeScopeKey(user?.id, hourBucket);
+  const [discoverSeed, setDiscoverSeed] = useState<string>(() => resolveDiscoverVisitSeed(scopeKey));
+
+  useEffect(() => {
+    setDiscoverSeed(resolveDiscoverVisitSeed(scopeKey));
+  }, [scopeKey]);
+
+  // Automatically roll into a fresh ordering at the top of every hour & on returning to an old tab
+  useEffect(() => {
+    let timerId: number | null = null;
+    const scheduleNextHour = () => {
+      timerId = window.setTimeout(() => {
+        setHourBucket(getCurrentHourBucket());
+        scheduleNextHour();
+      }, msUntilNextHour());
+    };
+    scheduleNextHour();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        const cur = getCurrentHourBucket();
+        setHourBucket((prev) => (prev === cur ? prev : cur));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const restoredKeyRef = useRef<string | null>(null);
@@ -123,16 +163,29 @@ export function DiscoverPage() {
     Boolean(platform) ||
     sort !== 'popularity';
 
+  const handleShuffle = () => {
+    const nextSeed = resolveDiscoverVisitSeed(scopeKey, true);
+    setDiscoverSeed(nextSeed);
+    try {
+      sessionStorage.removeItem(scrollStorageKey);
+    } catch { /* ignore */ }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const activeSeed = isRandomizedSort ? discoverSeed : undefined;
+
   const {
     data,
     isLoading,
+    isFetching,
     isFetchingNextPage,
     isFetchNextPageError,
     hasNextPage,
     fetchNextPage,
   } = useInfiniteQuery({
-    queryKey: ['catalog-infinite', category, region, genre, year, platform, sort],
+    queryKey: ['catalog-infinite', category, region, genre, year, platform, sort, activeSeed ?? 'fixed'],
     initialPageParam: 0,
+    placeholderData: keepPreviousData,
     queryFn: ({ pageParam }) =>
       api.getCatalog({
         category,
@@ -141,6 +194,7 @@ export function DiscoverPage() {
         year: year === 'all' ? undefined : year,
         platform: platform || undefined,
         sort,
+        seed: activeSeed,
         limit: PAGE_SIZE,
         offset: pageParam,
       }),
@@ -240,8 +294,19 @@ export function DiscoverPage() {
           <p className="mt-1 text-xs text-slate-400">{catMeta.tagline}</p>
         </div>
 
-        {hasActiveNarrowFilter && (
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isRandomizedSort && (
+            <button
+              type="button"
+              onClick={handleShuffle}
+              disabled={isFetching && !isFetchingNextPage}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-white/30 hover:bg-white/12 hover:text-white disabled:opacity-50"
+            >
+              <Shuffle className={`h-3.5 w-3.5 ${isFetching && !isFetchingNextPage ? 'animate-spin' : ''}`} />
+              换一批
+            </button>
+          )}
+          {hasActiveNarrowFilter && (
             <button
               type="button"
               onClick={resetFilters}
@@ -250,8 +315,8 @@ export function DiscoverPage() {
               <RotateCcw className="h-3.5 w-3.5" />
               重置筛选
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Top Category Switcher: 电影 · 剧集 · 动漫 · 综艺 · 纪录片 · 全部 */}

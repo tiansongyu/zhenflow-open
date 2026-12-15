@@ -7,7 +7,7 @@ import {
   DEFAULT_PLAYER_PREFS,
   NEXT_EPISODE_LEAD_SEC,
   computeHoverTimeSec,
-  extractHotSearchTerms,
+  pickRandomHotSearchTerms,
   resolveInitialAudioState,
   sanitizePlayerPrefs,
   shouldAllowMutedAutoplayFallback,
@@ -168,32 +168,53 @@ test('auto-skip intro and 20s pre-EOF next episode overlay enforce clean boundar
   );
 });
 
-test('scrubber hover preview and hot search term extraction stay bounded and deduplicated', () => {
+test('scrubber hover preview and randomized hot search term sampling stay bounded, deduplicated, and varied', () => {
   assert.equal(computeHoverTimeSec(0.5, 1000), 500);
   assert.equal(computeHoverTimeSec(-0.2, 1000), 0);
   assert.equal(computeHoverTimeSec(1.5, 1000), 1000);
   assert.equal(computeHoverTimeSec(0.5, 0), null);
 
-  const terms = extractHotSearchTerms(
-    [
-      {
-        key: 'movies',
-        title: '热门电影',
-        layout: 'poster',
-        source: 'db',
-        items: [
-          { title: '沙丘 2' } as never,
-          { title: '沙丘 2' } as never,
-          { title: '星际穿越' } as never,
-        ],
-      },
-    ],
-    6,
-  );
-  assert.equal(terms.length, 6);
-  assert.equal(terms[0], '沙丘 2');
-  assert.equal(terms[1], '星际穿越');
-  assert.equal(new Set(terms.map((t) => t.toLowerCase())).size, 6);
+  const pool = [
+    '沙丘 2',
+    '沙丘 2',
+    '老友记 第一季',
+    '老友记 第二季',
+    '星际穿越',
+    '盗梦空间',
+    '让子弹飞',
+    '黑镜 Season 1',
+    '黑镜 Season 2',
+    '三体',
+    '进击的巨人',
+    '千与千寻',
+    '霸王别姬',
+    '教父',
+  ];
+
+  // Season duplicates collapse so a single random draw never repeats the same series
+  const dedupedAll = pickRandomHotSearchTerms(pool, 20, () => 0.5);
+  assert.equal(dedupedAll.length, 11);
+  assert.equal(dedupedAll.filter((t) => t.startsWith('老友记')).length, 1);
+  assert.equal(dedupedAll.filter((t) => t.startsWith('黑镜')).length, 1);
+
+  // Distinct RNG sequences produce distinct random orders/selections
+  let s1 = 1;
+  const rng1 = () => {
+    s1 = (s1 * 1664525 + 1013904223) >>> 0;
+    return s1 / 0x1_0000_0000;
+  };
+  let s2 = 987654321;
+  const rng2 = () => {
+    s2 = (s2 * 1664525 + 1013904223) >>> 0;
+    return s2 / 0x1_0000_0000;
+  };
+  const drawA = pickRandomHotSearchTerms(pool, 6, rng1);
+  const drawB = pickRandomHotSearchTerms(pool, 6, rng2);
+  assert.equal(drawA.length, 6);
+  assert.equal(drawB.length, 6);
+  assert.equal(new Set(drawA).size, 6);
+  assert.notDeepEqual(drawA, drawB);
+  assert.deepEqual(pickRandomHotSearchTerms([], 6), []);
 });
 
 test('structural web UX invariants: no blocking Google Fonts, PWA manifest present, HomePage caches cleanly', () => {
@@ -297,4 +318,11 @@ test('Rules of Hooks invariant: no React hook is called conditionally or after a
   }
 
   assert.deepEqual(violations, []);
+});
+
+test('WatchPage always starts with the right side rail collapsed by default', () => {
+  const watchPagePath = path.resolve(import.meta.dirname, '../src/pages/WatchPage.tsx');
+  const source = fs.readFileSync(watchPagePath, 'utf8');
+  assert.match(source, /const \[sideRailOpen,\s*setSideRailOpen\]\s*=\s*useState<boolean>\(false\)/);
+  assert.doesNotMatch(source, /zf_side_rail/);
 });

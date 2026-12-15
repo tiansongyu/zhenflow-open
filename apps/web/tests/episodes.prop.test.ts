@@ -145,7 +145,7 @@ test('pickPreferredSourceForEpisode preserves chosen tier and provider across ep
   );
   // User picked standard + missing provider -> falls back to preferred standard (jellyfin)
   assert.equal(
-    pickPreferredSourceForEpisode(q, s, { preferTier: 'standard', preferProvider: 'webdav' })?.id,
+    pickPreferredSourceForEpisode(q, s, { preferTier: 'standard', preferProvider: 'emby' })?.id,
     's2',
   );
   // User picked quark -> picks quark

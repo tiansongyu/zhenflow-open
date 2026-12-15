@@ -18,7 +18,7 @@ export const PRIMARY_CATEGORIES: CategoryMeta[] = [
     key: 'movie',
     label: '电影',
     shortLabel: '电影',
-    tagline: '院线热映、影史经典与高分精选电影',
+    tagline: '院线热映、影史经典与豆瓣高分电影',
     homeSectionKey: 'global_trending_movies',
   },
   {
@@ -67,7 +67,7 @@ export interface FilterOption {
 
 export const SORT_OPTIONS: FilterOption[] = [
   { value: 'popularity', label: '近期推荐' },
-  { value: 'rating', label: '高分好评' },
+  { value: 'rating', label: '豆瓣高分' },
   { value: 'release_date', label: '最新上映' },
 ];
 

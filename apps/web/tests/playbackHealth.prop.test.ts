@@ -211,7 +211,7 @@ test('multi-tier recovery chooses H.264 compat variant immediately on black scre
   ];
   const sources = [
     makeSource('s-quark', 'quark_premium', 'quark'),
-    makeSource('s-vod', 'standard', 'hls_direct'),
+    makeSource('s-vod', 'standard', 'jellyfin'),
   ];
 
   // Black screen must NOT waste a refresh_stream — immediately switch to safe 1080P HLS
@@ -287,14 +287,14 @@ test('error classification, staged loading text, and touch hide delays cover all
 });
 
 test('WebP proxy URL helper and image fallback candidate chain stay idempotent and deduplicated', () => {
-  const raw = '/api/v1/media/image-proxy?url=https%3A%2F%2Fposters.example.com%2Fp1.jpg';
+  const raw = '/api/v1/media/image-proxy?url=https%3A%2F%2Fimg9.doubanio.com%2Fp1.jpg';
   const opt = optimizeImageUrl(raw, 360);
   assert.ok(opt && opt.startsWith('/api/v1/media/img/360/') && opt.endsWith('.webp'));
   assert.ok(!opt.includes('?'), 'static .webp proxy URL must have no query string for Cloudflare edge caching');
   // Decode base64url token back to original https URL
   const token = opt.slice('/api/v1/media/img/360/'.length, -'.webp'.length);
   const decoded = Buffer.from(token, 'base64url').toString('utf8');
-  assert.equal(decoded, 'https://posters.example.com/p1.jpg');
+  assert.equal(decoded, 'https://img9.doubanio.com/p1.jpg');
   // Idempotent on second call
   assert.equal(optimizeImageUrl(opt, 360), opt);
   // External non-proxy URLs are untouched
@@ -325,7 +325,7 @@ test('QuarkTV direct CDN variant is chosen first and gracefully fails over to co
       label: '1080P 超清',
       resolution_height: 1080,
       protocol: 'hls',
-      url: 'https://cdn.example.com/1080.m3u8',
+      url: 'https://cdn.quark.cn/1080.m3u8',
       is_original: false,
       direct_cdn: true,
     },
@@ -334,7 +334,7 @@ test('QuarkTV direct CDN variant is chosen first and gracefully fails over to co
       label: '720P 高清',
       resolution_height: 720,
       protocol: 'http_range',
-      url: 'https://cdn.example.com/720.mp4',
+      url: 'https://cdn.quark.cn/720.mp4',
       is_original: false,
       direct_cdn: true,
     },
@@ -350,7 +350,7 @@ test('QuarkTV direct CDN variant is chosen first and gracefully fails over to co
   ];
 
   // Initial pick prefers QuarkTV direct CDN over compat proxy
-  const picked = pickSafeDefaultVariant(variants, 'https://cdn.example.com/1080.m3u8', false);
+  const picked = pickSafeDefaultVariant(variants, 'https://cdn.quark.cn/1080.m3u8', false);
   assert.equal(picked?.id, 'tv_super');
   assert.equal(picked?.direct_cdn, true);
 
@@ -362,7 +362,7 @@ test('QuarkTV direct CDN variant is chosen first and gracefully fails over to co
         label: '4K 超高清',
         resolution_height: 2160,
         protocol: 'http_range',
-        url: 'https://cdn.example.com/4k.mp4',
+        url: 'https://cdn.quark.cn/4k.mp4',
         is_original: false,
         direct_cdn: true,
       },
@@ -380,12 +380,12 @@ test('QuarkTV direct CDN variant is chosen first and gracefully fails over to co
         label: '原画直连',
         resolution_height: 2160,
         protocol: 'http_range',
-        url: 'https://cdn.example.com/raw.mp4',
+        url: 'https://cdn.quark.cn/raw.mp4',
         is_original: true,
         direct_cdn: true,
       },
     ],
-    'https://cdn.example.com/4k.mp4',
+    'https://cdn.quark.cn/4k.mp4',
     true,
   );
   assert.equal(mobilePicked?.id, 'super');
@@ -579,7 +579,7 @@ test('mobile pickSafeDefaultVariant prefers 1080p HLS over non-VIP 480p direct_c
       label: '480P 标清',
       resolution_height: 480,
       protocol: 'hls',
-      url: 'https://cdn.example.com/480.m3u8',
+      url: 'https://cdn.quark.cn/480.m3u8',
       is_original: false,
       direct_cdn: true,
     },
@@ -588,7 +588,7 @@ test('mobile pickSafeDefaultVariant prefers 1080p HLS over non-VIP 480p direct_c
       label: '原画直连 · 原文件/可能卡顿',
       resolution_height: 2160,
       protocol: 'http_range',
-      url: 'https://cdn.example.com/raw-4k-hevc.mp4',
+      url: 'https://cdn.quark.cn/raw-4k-hevc.mp4',
       is_original: true,
       direct_cdn: true,
     },
@@ -651,7 +651,7 @@ test('6s direct-CDN first-frame watchdog automatically downgrades to best browse
       label: '原画直连',
       resolution_height: 2160,
       protocol: 'http_range',
-      url: 'https://cdn.example.com/raw.mp4',
+      url: 'https://cdn.quark.cn/raw.mp4',
       is_original: true,
       direct_cdn: true,
     },

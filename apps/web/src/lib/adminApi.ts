@@ -105,6 +105,18 @@ export interface AdminCloudAccountDto {
   updated_at: string;
 }
 
+export interface AdminSharedQuarkStatus {
+  enabled: boolean;
+  owner_user_id: string | null;
+  owner_username: string | null;
+  owner_display_name: string | null;
+  active_channels: number;
+  has_tv: boolean;
+  has_web: boolean;
+  is_vip: boolean;
+  updated_at: string | null;
+}
+
 export interface AdminTransferDto {
   id: string;
   cloud_account_id: string;
@@ -161,6 +173,19 @@ export interface AdminOverviewResponse {
   device_breakdown: DeviceCountRow[];
   recent_users: AdminUserListItem[];
   recent_audits: AdminAuditEventDto[];
+}
+
+export interface AdminGuestVisitDto {
+  visit_started_at: string;
+  last_seen_at: string;
+  previous_seen_at: string | null;
+  online: boolean;
+}
+
+export interface AdminGuestsResponse {
+  online_guests: number;
+  dau_guests: number;
+  recent_guests: AdminGuestVisitDto[];
 }
 
 export interface AdminUserDetailResponse {
@@ -275,6 +300,10 @@ export const adminApi = {
     return adminRequest<AdminOverviewResponse>('/api/v1/admin/overview');
   },
 
+  async getGuests() {
+    return adminRequest<AdminGuestsResponse>('/api/v1/admin/guests');
+  },
+
   async listUsers(params: { q?: string; role?: string; status?: string; limit?: number; offset?: number } = {}) {
     const qs = new URLSearchParams();
     if (params.q?.trim()) qs.set('q', params.q.trim());
@@ -370,7 +399,20 @@ export const adminApi = {
   },
 
   async listCloudAccounts() {
-    return adminRequest<{ accounts: AdminCloudAccountDto[] }>('/api/v1/admin/cloud-accounts');
+    return adminRequest<{
+      accounts: AdminCloudAccountDto[];
+      shared_default: AdminSharedQuarkStatus;
+    }>('/api/v1/admin/cloud-accounts');
+  },
+
+  async setSharedQuarkDefault(ownerUserId: string | null) {
+    return adminRequest<{ shared_default: AdminSharedQuarkStatus }>(
+      '/api/v1/admin/cloud-accounts/shared-default',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ owner_user_id: ownerUserId }),
+      },
+    );
   },
 
   async keepaliveAllCloudAccounts() {

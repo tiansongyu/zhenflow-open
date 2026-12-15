@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Info, Play, Star, Zap } from 'lucide-react';
@@ -81,15 +81,45 @@ export function PosterMediaCard({
   item,
   compact = false,
   showQuickFav = true,
+  variant = 'default',
   onFavoriteRemoved,
 }: {
   item: MediaCardType;
   compact?: boolean;
   showQuickFav?: boolean;
+  variant?: 'default' | 'cinema';
   onFavoriteRemoved?: (mediaId: string) => void;
 }) {
   const queryClient = useQueryClient();
-  const { user, guestState } = useAuth();
+  const { user, guestState, preferences } = useAuth();
+  const hoverPrefetchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverPrefetchTimerRef.current !== null) {
+        window.clearTimeout(hoverPrefetchTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleDetailPrefetch = () => {
+    if (hoverPrefetchTimerRef.current !== null) return;
+    hoverPrefetchTimerRef.current = window.setTimeout(() => {
+      hoverPrefetchTimerRef.current = null;
+      void queryClient.prefetchQuery({
+        queryKey: ['media', item.id, preferences.preferred_locale, 'bundle'],
+        queryFn: () => api.getMediaDetail(item.id, preferences.preferred_locale, { bundle: true }),
+        staleTime: 60_000,
+      });
+    }, 120);
+  };
+
+  const cancelDetailPrefetch = () => {
+    if (hoverPrefetchTimerRef.current !== null) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
+  };
   const effectivePropStatus: WatchlistStatus | null = user
     ? (item.watchlist_status ?? null)
     : (guestState.watchlist[item.id]?.list_status ?? null);
@@ -153,13 +183,23 @@ export function PosterMediaCard({
     .filter(Boolean)
     .join(' · ');
 
+  const isCinema = variant === 'cinema';
+
   return (
     <Link
       to={`/media/${item.id}`}
       state={{ preview: item }}
+      onMouseEnter={scheduleDetailPrefetch}
+      onMouseLeave={cancelDetailPrefetch}
+      onFocus={scheduleDetailPrefetch}
+      onBlur={cancelDetailPrefetch}
       className={`group block flex-shrink-0 ${compact ? 'w-[152px] snap-start sm:w-[168px]' : 'w-full'}`}
     >
-      <div className="zf-card-hover relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-white/10 bg-[#141720]">
+      <div
+        className={`zf-card-hover relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-[#141720] ${
+          isCinema ? 'ring-1 ring-white/[0.08]' : 'border border-white/10'
+        }`}
+      >
         <ResilientImage
           candidates={posterCandidates}
           alt={item.title}
@@ -168,13 +208,23 @@ export function PosterMediaCard({
         />
 
         {/* Scrim */}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#08090C]/95 via-transparent to-[#08090C]/45" />
+        {isCinema ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+        ) : (
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#08090C]/95 via-transparent to-[#08090C]/45" />
+        )}
 
-        {/* Top Row: Category Badge (Left) + Quick Favorite Star (Right) */}
-        <div className="absolute inset-x-2 top-2 flex items-center justify-between gap-1">
-          <span className="rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 backdrop-blur-md">
-            {getCategoryLabel(item.kind, item.content_category)}
-          </span>
+        {/* Top Row: Category Badge (default only) + Quick Favorite Star (Right) */}
+        <div
+          className={`absolute inset-x-2 top-2 flex items-center gap-1 ${
+            isCinema ? 'justify-end' : 'justify-between'
+          }`}
+        >
+          {!isCinema && (
+            <span className="rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 backdrop-blur-md">
+              {getCategoryLabel(item.kind, item.content_category)}
+            </span>
+          )}
 
           {showQuickFav && (
             <button
@@ -193,30 +243,41 @@ export function PosterMediaCard({
           )}
         </div>
 
-        {/* Bottom Row: Availability Badge (Left) + Score (Right) */}
-        <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
-          {hasQuark ? (
-            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-950/85 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 backdrop-blur-md">
-              <Zap className="h-2.5 w-2.5 fill-emerald-300 text-emerald-300" />
-              极速
-            </span>
-          ) : hasStandard ? (
-            <span />
-          ) : (
-            <span />
-          )}
+        {/* Bottom Row: Availability Badge (default only) + Score (Right) */}
+        <div
+          className={`absolute inset-x-2 bottom-2 flex items-center gap-1.5 ${
+            isCinema ? 'justify-end' : 'justify-between'
+          }`}
+        >
+          {!isCinema &&
+            (hasQuark ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-950/85 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 backdrop-blur-md">
+                <Zap className="h-2.5 w-2.5 fill-emerald-300 text-emerald-300" />
+                极速
+              </span>
+            ) : hasStandard ? (
+              <span />
+            ) : (
+              <span />
+            ))}
 
           {rating && (
-            <span className="tabular-nums inline-flex items-center gap-0.5 rounded-md bg-black/75 px-1.5 py-0.5 text-[11px] font-bold text-amber-300 backdrop-blur-md">
-              <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
+            <span
+              className={`tabular-nums inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold backdrop-blur-md ${
+                isCinema
+                  ? 'bg-black/55 text-white/90 ring-1 ring-white/10'
+                  : 'bg-black/75 font-bold text-amber-300'
+              }`}
+            >
+              {!isCinema && <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />}
               {rating.score}
             </span>
           )}
         </div>
       </div>
 
-      <div className="mt-2 px-0.5">
-        <h3 className="truncate text-sm font-semibold text-slate-100 transition-colors group-hover:text-white">
+      <div className="mt-2.5 px-0.5">
+        <h3 className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[#F5F5F7]/92 transition-colors group-hover:text-white">
           {item.title}
         </h3>
         <div className="tabular-nums mt-0.5 flex items-center gap-1.5 text-xs text-slate-400">
