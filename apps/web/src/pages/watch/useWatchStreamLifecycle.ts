@@ -22,7 +22,7 @@ import {
   type PlaybackHealthState,
   type RecoveryReason,
 } from '../../lib/playbackHealth';
-import { shouldAllowMutedAutoplayFallback, shouldAttemptAutoPlay } from '../../lib/playerPrefs';
+import { shouldAttemptAutoPlay } from '../../lib/playerPrefs';
 import type { ItemSourcesResponse, PlaybackPlan } from '../../types/api';
 import { mapHlsTracks, type HlsLevelOption, type HlsTrackOption, type WebkitVideoElement } from './types';
 
@@ -55,7 +55,6 @@ interface UseWatchStreamLifecycleOptions {
   playbackRateRef: MutableRefObject<number>;
   volumeRef: MutableRefObject<number>;
   mutedRef: MutableRefObject<boolean>;
-  autoplayMutedRef: MutableRefObject<boolean>;
   activeSubIdRef: MutableRefObject<string | null>;
   failoverStateRef: MutableRefObject<FailoverQueueState>;
   reloadCountRef: MutableRefObject<number>;
@@ -71,8 +70,6 @@ interface UseWatchStreamLifecycleOptions {
   setLoadingStage: (stage: LoadingStage) => void;
   setHealthState: (state: PlaybackHealthState) => void;
   setBuffering: (b: boolean) => void;
-  setMuted: (m: boolean) => void;
-  setAutoplayMutedFallback: (f: boolean) => void;
   setActiveVariantId: (id: string | null) => void;
   setStreamRetryNonce: (updater: (n: number) => number) => void;
   setNativeHlsFailed: (f: boolean) => void;
@@ -102,7 +99,6 @@ export function useWatchStreamLifecycle({
   playbackRateRef,
   volumeRef,
   mutedRef,
-  autoplayMutedRef,
   activeSubIdRef,
   failoverStateRef,
   reloadCountRef,
@@ -118,8 +114,6 @@ export function useWatchStreamLifecycle({
   setLoadingStage,
   setHealthState,
   setBuffering,
-  setMuted,
-  setAutoplayMutedFallback,
   setActiveVariantId,
   setStreamRetryNonce,
   setNativeHlsFailed,
@@ -177,40 +171,21 @@ export function useWatchStreamLifecycle({
         isEnded: video.ended,
         isUserSeeking: isUserSeekingRef.current,
       })) return;
-      const isMobile = isMobileWebDevice();
-      const shouldStartMuted = isMobile ? false : (mutedRef.current || autoplayMutedRef.current);
-      video.defaultMuted = shouldStartMuted;
-      video.volume = isMobile ? 1 : volumeRef.current;
-      video.muted = shouldStartMuted;
+      video.defaultMuted = mutedRef.current;
+      video.volume = volumeRef.current;
+      video.muted = mutedRef.current;
       try {
         await video.play();
-        if (!shouldStartMuted) {
-          autoplayMutedRef.current = false;
-          setAutoplayMutedFallback(false);
-        }
-      } catch (err) {
-        const name = (err as { name?: string } | null)?.name;
-        if (name === 'NotAllowedError' && shouldAllowMutedAutoplayFallback(isMobile) && !video.muted) {
-          try {
-            mutedRef.current = true;
-            autoplayMutedRef.current = true;
-            video.defaultMuted = true;
-            video.muted = true;
-            setMuted(true);
-            setAutoplayMutedFallback(true);
-            await video.play();
-          } catch { /* keep controls visible so user can tap Play */ }
-        }
+      } catch {
+        // Never silently downgrade to muted autoplay; keep full volume and controls visible for one-click Play.
       }
     };
 
     const applyResumeAndRate = (skipSeek = false) => {
-      const isMobile = isMobileWebDevice();
       video.playbackRate = playbackRateRef.current;
-      video.volume = isMobile ? 1 : volumeRef.current;
-      const nextMuted = isMobile ? false : (mutedRef.current || autoplayMutedRef.current);
-      video.defaultMuted = nextMuted;
-      video.muted = nextMuted;
+      video.volume = volumeRef.current;
+      video.defaultMuted = mutedRef.current;
+      video.muted = mutedRef.current;
       if (!skipSeek) {
         const safeSeek = clampResumePosition(targetResumeSec, video.duration, {
           minResumeSec: 0.001,
@@ -518,9 +493,9 @@ export function useWatchStreamLifecycle({
     plan, activeStream, activeVariantId, nativeHlsFailed, streamRetryNonce, sources, resolveStream, showToast,
     itemId, isLoggedIn, videoRef, attachmentRef, pendingSeekSecRef, decodedFramesRef, playbackStartSecRef,
     stallSinceMsRef, isUserSeekingRef, isProgrammaticSeekRef, userPausedRef, playbackRateRef, volumeRef,
-    mutedRef, autoplayMutedRef, activeSubIdRef, failoverStateRef, reloadCountRef, streamRefreshCountRef,
+    mutedRef, activeSubIdRef, failoverStateRef, reloadCountRef, streamRefreshCountRef,
     setHlsLevels, setHlsCurrentLevel, setHlsAudioTracks, setHlsAudioTrackIdx, setHlsSubTracks, setVideoDims,
-    setLoadingStage, setHealthState, setBuffering, setMuted, setAutoplayMutedFallback, setActiveVariantId,
+    setLoadingStage, setHealthState, setBuffering, setActiveVariantId,
     setStreamRetryNonce, setNativeHlsFailed, setErrorReason, setErrorMediaCode, setResolveError,
   ]);
 }

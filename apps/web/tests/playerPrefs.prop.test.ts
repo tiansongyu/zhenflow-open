@@ -76,15 +76,20 @@ test('web subtitles stay OFF by default until the user explicitly selects a trac
   assert.equal(shouldAutoEnableSubtitle({ userDisabled: false, activeSubId: 'online-0', hasQuarkSub: true }), false);
 });
 
-test('mobile devices always open videos at 100% volume unmuted and never downgrade to muted autoplay', () => {
-  assert.deepEqual(resolveInitialAudioState({ volume: 0, muted: true }, true), { volume: 1, muted: false });
-  assert.deepEqual(resolveInitialAudioState({ volume: 0.35, muted: false }, true), { volume: 1, muted: false });
-  assert.equal(shouldAllowMutedAutoplayFallback(true), false);
-
-  // Desktop preserves persisted volume/mute preferences
-  assert.deepEqual(resolveInitialAudioState({ volume: 0.65, muted: false }, false), { volume: 0.65, muted: false });
-  assert.deepEqual(resolveInitialAudioState({ volume: 0.5, muted: true }, false), { volume: 0.5, muted: true });
-  assert.equal(shouldAllowMutedAutoplayFallback(false), true);
+test('all devices always open videos at 100% volume unmuted and never downgrade to muted autoplay', () => {
+  const cases = [
+    { volume: 0, muted: true },
+    { volume: 0.35, muted: false },
+    { volume: 0.65, muted: false },
+    { volume: 0.5, muted: true },
+    { volume: Number.NaN, muted: true },
+  ];
+  for (const isMobile of [true, false]) {
+    for (const c of cases) {
+      assert.deepEqual(resolveInitialAudioState(c, isMobile), { volume: 1, muted: false });
+    }
+    assert.equal(shouldAllowMutedAutoplayFallback(isMobile), false);
+  }
 });
 
 test('auto-skip intro and 20s pre-EOF next episode overlay enforce clean boundaries', () => {

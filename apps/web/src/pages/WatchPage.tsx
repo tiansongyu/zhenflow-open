@@ -129,7 +129,6 @@ export function WatchPage() {
   const [buffering, setBuffering] = useState(false);
   const [muted, setMuted] = useState<boolean>(initialAudio.muted);
   const [volume, setVolume] = useState<number>(initialAudio.volume);
-  const [autoplayMutedFallback, setAutoplayMutedFallback] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [scrubberDraftSec, setScrubberDraftSec] = useState<number | null>(null);
   const [bufferedEndSec, setBufferedEndSec] = useState(0);
@@ -161,7 +160,6 @@ export function WatchPage() {
   const stallSinceMsRef = useRef<number | null>(null);
   const isUserSeekingRef = useRef(false);
   const isProgrammaticSeekRef = useRef(false);
-  const autoplayMutedRef = useRef(false);
   const hasAutoHiddenInitialControlsRef = useRef(false);
   const decodedFramesRef = useRef<number | null>(null);
   const playbackStartSecRef = useRef(0);
@@ -437,8 +435,6 @@ export function WatchPage() {
     setNextPrefetchedId(null);
     setNextEpDismissed(false);
     setAutoNextCountdown(null);
-    setAutoplayMutedFallback(false);
-    autoplayMutedRef.current = false;
     hasAutoHiddenInitialControlsRef.current = false;
     isProgrammaticSeekRef.current = false;
     isUserSeekingRef.current = false;
@@ -587,7 +583,6 @@ export function WatchPage() {
     playbackRateRef,
     volumeRef,
     mutedRef,
-    autoplayMutedRef,
     activeSubIdRef,
     failoverStateRef,
     reloadCountRef,
@@ -603,8 +598,6 @@ export function WatchPage() {
     setLoadingStage,
     setHealthState,
     setBuffering,
-    setMuted,
-    setAutoplayMutedFallback,
     setActiveVariantId,
     setStreamRetryNonce,
     setNativeHlsFailed,
@@ -645,27 +638,28 @@ export function WatchPage() {
       isEnded: v.ended,
       isUserSeeking: isUserSeekingRef.current,
     })) return;
+    v.defaultMuted = mutedRef.current;
     v.volume = volumeRef.current;
-    v.muted = mutedRef.current || autoplayMutedRef.current;
-    v.play().catch((err) => {
-      const name = (err as { name?: string } | null)?.name;
-      if ((name === 'NotAllowedError' || name === 'NotSupportedError') && !v.muted) {
-        mutedRef.current = true;
-        autoplayMutedRef.current = true;
-        v.defaultMuted = true;
-        v.muted = true;
-        setMuted(true);
-        setAutoplayMutedFallback(true);
-        v.play().catch(() => {});
-      }
+    v.muted = mutedRef.current;
+    v.play().catch(() => {
+      // Keep full volume and show controls so user can start playback with sound on one click.
+      setControlsShown(true);
     });
-  }, []);
+  }, [setControlsShown]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.paused) { userPausedRef.current = false; v.play().catch(() => {}); }
-    else { userPausedRef.current = true; v.pause(); }
+    if (v.paused) {
+      userPausedRef.current = false;
+      v.defaultMuted = mutedRef.current;
+      v.muted = mutedRef.current;
+      v.volume = volumeRef.current;
+      v.play().catch(() => {});
+    } else {
+      userPausedRef.current = true;
+      v.pause();
+    }
   }, []);
 
   const seekBy = useCallback((deltaSec: number) => {
@@ -693,10 +687,8 @@ export function WatchPage() {
     const clamped = Math.max(0, Math.min(1, Math.round(nextVol * 100) / 100));
     volumeRef.current = clamped;
     mutedRef.current = clamped === 0;
-    autoplayMutedRef.current = false;
     setVolume(clamped);
     setMuted(clamped === 0);
-    setAutoplayMutedFallback(false);
     savePlayerPrefs({ volume: clamped, muted: clamped === 0 });
     if (videoRef.current) {
       videoRef.current.defaultMuted = clamped === 0;
@@ -709,9 +701,7 @@ export function WatchPage() {
   const toggleMute = useCallback(() => {
     const next = !muted;
     mutedRef.current = next;
-    autoplayMutedRef.current = false;
     setMuted(next);
-    setAutoplayMutedFallback(false);
     savePlayerPrefs({ muted: next });
     if (videoRef.current) {
       videoRef.current.defaultMuted = next;
@@ -719,20 +709,6 @@ export function WatchPage() {
     }
     showToast(next ? '已静音' : `音量 ${Math.round(volume * 100)}%`);
   }, [muted, volume, showToast]);
-
-  useEffect(() => {
-    if (!autoplayMutedFallback) return;
-    const unmuteOnGesture = () => {
-      if (!autoplayMutedRef.current) return;
-      applyVolume(volumeRef.current > 0 ? volumeRef.current : 1, false);
-    };
-    window.addEventListener('pointerdown', unmuteOnGesture, { once: true, capture: true });
-    window.addEventListener('keydown', unmuteOnGesture, { once: true, capture: true });
-    return () => {
-      window.removeEventListener('pointerdown', unmuteOnGesture, { capture: true });
-      window.removeEventListener('keydown', unmuteOnGesture, { capture: true });
-    };
-  }, [autoplayMutedFallback, applyVolume]);
 
   const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current;
@@ -793,7 +769,7 @@ export function WatchPage() {
     containerRef, videoRef, durationSec, anyFullscreen, playbackRateRef, volumeRef, brightnessRef,
     controlsVisibleRef, openPopoverRef, isUserSeekingRef, currentPosMsRef, playbackStartSecRef,
     stallSinceMsRef, lastInputModeRef, lastTouchAtMsRef, clearHideTimer, setControlsShown,
-    setOpenPopover, setCurrentTimeSec, setVolume, setMuted, setAutoplayMutedFallback,
+    setOpenPopover, setCurrentTimeSec, setVolume, setMuted,
     setVideoBrightness, seekBy, togglePlay,
   });
 
@@ -1153,8 +1129,9 @@ export function WatchPage() {
                       setDurationSec(v.duration || 0);
                       durationMsRef.current = (v.duration || 0) * 1000;
                       v.playbackRate = playbackRateRef.current;
+                      v.defaultMuted = mutedRef.current;
                       v.volume = volumeRef.current;
-                      v.muted = mutedRef.current || autoplayMutedRef.current;
+                      v.muted = mutedRef.current;
                       if (v.videoWidth > 0 && v.videoHeight > 0) setVideoDims({ w: v.videoWidth, h: v.videoHeight });
                     }}
                     onResize={() => {
@@ -1190,8 +1167,6 @@ export function WatchPage() {
                   loadingStage={loadingStage}
                   stagedLoading={stagedLoading}
                   toastMsg={toastMsg}
-                  autoplayMutedFallback={autoplayMutedFallback}
-                  muted={muted}
                   gestureVerticalHud={gestureVerticalHud}
                   longPressSpeedActive={longPressSpeedActive}
                   doubleTapFeedback={doubleTapFeedback}
@@ -1206,7 +1181,6 @@ export function WatchPage() {
                   autoNextCountdown={autoNextCountdown}
                   effectiveNextItemId={effectiveNextItemId}
                   nextEpisode={adjacent.next}
-                  onRestoreSound={() => applyVolume(volumeRef.current > 0 ? volumeRef.current : 1, true)}
                   onToggleFullscreen={() => void toggleFullscreen()}
                   onBackNav={handleBackNav}
                   onToggleAirPlay={toggleAirPlay}

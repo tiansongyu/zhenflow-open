@@ -458,6 +458,9 @@ export function CarPlayerOverlay({
     const isQuark = plan.source_tier === 'quark_premium';
 
     const startPlayback = () => {
+      video.defaultMuted = false;
+      video.muted = false;
+      video.volume = 1;
       video.play()?.catch?.((err: Error) => {
         if (err?.name === 'NotAllowedError') {
           setNeedsGesture(true);
@@ -677,7 +680,17 @@ export function CarPlayerOverlay({
           <button
             type="button"
             className="zf-car-play-start"
-            onClick={(e) => { e.stopPropagation(); setNeedsGesture(false); void videoRef.current?.play().catch(() => {}); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setNeedsGesture(false);
+              const v = videoRef.current;
+              if (v) {
+                v.defaultMuted = false;
+                v.muted = false;
+                v.volume = 1;
+                void v.play().catch(() => {});
+              }
+            }}
           >
             <Play className="h-8 w-8 fill-white" />
             <span>点击开始播放</span>

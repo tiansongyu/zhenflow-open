@@ -1,6 +1,6 @@
 import {
   Airplay, ArrowLeft, FastForward, Loader2, MoreHorizontal, Pause, Play,
-  RotateCcw, RotateCw, SkipForward, Sun, Volume2, VolumeX, X,
+  RotateCcw, RotateCw, SkipForward, Sun, Volume2, X,
 } from 'lucide-react';
 import { formatDurationMs } from '../../lib/format';
 import type { LoadingStage, PlaybackHealthState } from '../../lib/playbackHealth';
@@ -22,8 +22,6 @@ interface WatchOverlaysProps {
   loadingStage: LoadingStage;
   stagedLoading: { title: string; hint: string };
   toastMsg: string | null;
-  autoplayMutedFallback: boolean;
-  muted: boolean;
   gestureVerticalHud: { kind: 'brightness' | 'volume'; pct: number } | null;
   longPressSpeedActive: boolean;
   doubleTapFeedback: { side: 'left' | 'right'; sec: number; nonce: number } | null;
@@ -38,7 +36,6 @@ interface WatchOverlaysProps {
   autoNextCountdown: number | null;
   effectiveNextItemId: string | null;
   nextEpisode: PlayableItemDto | null;
-  onRestoreSound: () => void;
   onToggleFullscreen: () => void;
   onBackNav: () => void;
   onToggleAirPlay: () => void;
@@ -62,8 +59,6 @@ export function WatchOverlays({
   loadingStage,
   stagedLoading,
   toastMsg,
-  autoplayMutedFallback,
-  muted,
   gestureVerticalHud,
   longPressSpeedActive,
   doubleTapFeedback,
@@ -78,7 +73,6 @@ export function WatchOverlays({
   autoNextCountdown,
   effectiveNextItemId,
   nextEpisode,
-  onRestoreSound,
   onToggleFullscreen,
   onBackNav,
   onToggleAirPlay,
@@ -91,15 +85,17 @@ export function WatchOverlays({
 }: WatchOverlaysProps) {
   return (
     <>
-      {autoplayMutedFallback && muted && (
-        <button
-          type="button"
-          onClick={onRestoreSound}
-          className="absolute left-1/2 top-3 z-30 inline-flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full bg-black/70 px-3.5 py-1.5 text-[11px] font-medium text-white shadow-xl ring-1 ring-white/20 backdrop-blur-xl transition active:scale-95"
-        >
-          <VolumeX className="h-3.5 w-3.5 text-amber-300" />
-          轻触恢复声音
-        </button>
+      {!playing && !buffering && !openPopover && (
+        <div className="pointer-events-none absolute inset-0 z-15 hidden items-center justify-center sm:flex">
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            aria-label="播放"
+            className="pointer-events-auto flex h-16 w-16 items-center justify-center rounded-full bg-black/55 text-white shadow-2xl ring-1 ring-white/25 backdrop-blur-2xl transition hover:scale-105 hover:bg-black/70 active:scale-95"
+          >
+            <Play className="ml-1 h-7 w-7 fill-white" />
+          </button>
+        </div>
       )}
 
       {gestureVerticalHud && (

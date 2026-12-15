@@ -39,7 +39,6 @@ interface UseWatchTouchGesturesOptions {
   setCurrentTimeSec: (sec: number) => void;
   setVolume: (vol: number) => void;
   setMuted: (muted: boolean) => void;
-  setAutoplayMutedFallback: (fallback: boolean) => void;
   setVideoBrightness: (b: number) => void;
   seekBy: (deltaSec: number) => void;
   togglePlay: () => void;
@@ -67,7 +66,6 @@ export function useWatchTouchGestures({
   setCurrentTimeSec,
   setVolume,
   setMuted,
-  setAutoplayMutedFallback,
   setVideoBrightness,
   seekBy,
   togglePlay,
@@ -182,7 +180,6 @@ export function useWatchTouchGestures({
         const nextV = Math.max(0, Math.min(1, Math.round((g.startVolume + delta) * 100) / 100));
         setVolume(nextV);
         setMuted(nextV === 0);
-        setAutoplayMutedFallback(false);
         savePlayerPrefs({ volume: nextV, muted: nextV === 0 });
         if (videoRef.current) {
           videoRef.current.volume = nextV;
@@ -193,7 +190,7 @@ export function useWatchTouchGestures({
     },
     [
       anyFullscreen, containerRef, durationSec, isUserSeekingRef, lastTouchAtMsRef,
-      setAutoplayMutedFallback, setMuted, setVideoBrightness, setVolume, videoRef,
+      setMuted, setVideoBrightness, setVolume, videoRef,
     ],
   );
 

@@ -167,26 +167,21 @@ export function shouldAttemptAutoPlay(input: {
 
 /**
  * Resolves initial player volume & mute state when opening a video:
- * - On mobile (iOS / iPadOS / Android), ALWAYS starts at 100% volume (`volume = 1`) and unmuted
- *   (`muted = false`), ignoring any previously persisted mute/low volume.
- * - On desktop, respects the user's persisted volume and mute preferences.
+ * Every video ALWAYS opens at 100% full volume (`volume = 1`) and unmuted (`muted = false`)
+ * across all devices (desktop, mobile, TV/car), regardless of any previously saved state.
  */
 export function resolveInitialAudioState(
-  prefs: Pick<PlayerPrefs, 'volume' | 'muted'>,
-  isMobile: boolean,
+  _prefs?: Pick<PlayerPrefs, 'volume' | 'muted'>,
+  _isMobile?: boolean,
 ): { volume: number; muted: boolean } {
-  if (isMobile) {
-    return { volume: 1, muted: false };
-  }
-  const vol = Number.isFinite(prefs.volume) ? Math.max(0, Math.min(1, prefs.volume)) : 1;
-  return { volume: vol, muted: Boolean(prefs.muted) };
+  return { volume: 1, muted: false };
 }
 
 /**
- * Mobile devices must NEVER silently downgrade unmuted playback to muted autoplay.
+ * Players must NEVER silently downgrade unmuted playback to muted autoplay on any device.
  */
-export function shouldAllowMutedAutoplayFallback(isMobile: boolean): boolean {
-  return !isMobile;
+export function shouldAllowMutedAutoplayFallback(_isMobile?: boolean): boolean {
+  return false;
 }
 
 /**
