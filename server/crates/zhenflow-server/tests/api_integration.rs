@@ -893,16 +893,16 @@ async fn open_reference_compat_and_admin_endpoints_return_zero_404() {
                 .method("POST")
                 .uri("/api/v1/admin/auth/login")
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"username":"admin","password":"admin-password-123"}"#,
-                ))
+                .body(Body::from(r#"{"username":"admin","password":"admin123456"}"#))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(login.status(), StatusCode::OK);
-    let token = read_json(login).await["access_token"]
+    let login_json = read_json(login).await;
+    let token = login_json["token"]
         .as_str()
+        .or_else(|| login_json["access_token"].as_str())
         .unwrap()
         .to_string();
 
