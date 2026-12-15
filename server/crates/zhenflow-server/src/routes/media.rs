@@ -772,6 +772,29 @@ async fn local_image_proxy(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+struct ReportSourceReq {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn report_source_stub(
+    Path(source_id): Path<String>,
+    body: Option<Json<ReportSourceReq>>,
+) -> Json<serde_json::Value> {
+    let reason = body
+        .and_then(|Json(req)| req.reason)
+        .unwrap_or_else(|| "wrong_match".to_string());
+    Json(serde_json::json!({
+        "ok": true,
+        "source_id": source_id,
+        "reason": reason,
+        "disabled_sources": 0,
+        "share_pwd_id": null,
+        "message": "已记录该片源反馈（开源参考服务端不自动修改演示源）"
+    }))
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/home", get(home))
@@ -789,5 +812,6 @@ pub fn routes() -> Router<AppState> {
         .route("/media/{id}/items", get(media_items))
         .route("/items/{item_id}/sources", get(item_sources))
         .route("/items/{item_id}/subtitles", get(item_subtitles))
+        .route("/sources/{source_id}/report", post(report_source_stub))
         .route("/playback/resolve", post(resolve_playback))
 }

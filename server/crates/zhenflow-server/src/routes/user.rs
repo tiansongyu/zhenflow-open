@@ -781,8 +781,28 @@ async fn cloud_accounts_stub(
     Ok(Json(serde_json::json!({ "accounts": [] })))
 }
 
+async fn cloud_shared_status_stub() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "enabled": false,
+        "owner_user_id": null,
+        "owner_username": null,
+        "owner_display_name": null,
+        "active_channels": 0,
+        "has_tv": false,
+        "has_web": false,
+        "is_vip": false,
+        "updated_at": null
+    }))
+}
+
+async fn guest_activity_beacon() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/cloud/shared-status", get(cloud_shared_status_stub))
+        .route("/guest/activity", post(guest_activity_beacon))
         .route("/me", get(get_me).patch(update_me))
         .route("/me/password", post(change_password))
         .route("/me/preferences", get(get_preferences).patch(update_preferences))

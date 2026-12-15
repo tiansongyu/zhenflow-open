@@ -216,6 +216,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const activeWeb = cloudAccounts.find((a) => a.provider_type === 'quark_web' && a.auth_status === 'active');
   const activeQuark = activeTv ?? activeWeb ?? cloudAccounts.find((a) => a.auth_status === 'active');
   const reauthQuark = cloudAccounts.find((a) => a.auth_status === 'reauth_required');
+  const showCloudDriveUi = cloudAccounts.length > 0 || sharedQuark.enabled;
 
   const navLinkClass = (isActive: boolean) =>
     `whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-semibold transition-colors ${
@@ -499,8 +500,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </button>
             )}
 
-            {/* Quark Cloud Status Capsule (logged-in users) */}
-            {user && (
+            {/* Optional Cloud Drive Status Capsule (shown only when cloud backend is configured) */}
+            {user && showCloudDriveUi && (
               <button
                 type="button"
                 onClick={() => openQuarkDrawer()}
@@ -643,17 +644,19 @@ export function Layout({ children }: { children: React.ReactNode }) {
                         <Sliders className="h-4 w-4 text-slate-300" />
                         观影与片库偏好
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAccountMenuOpen(false);
-                          openQuarkDrawer();
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-white/10"
-                      >
-                        <Sparkles className="h-4 w-4 text-emerald-400" />
-                        夸克网盘管理
-                      </button>
+                      {showCloudDriveUi && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            openQuarkDrawer();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-white/10"
+                        >
+                          <Sparkles className="h-4 w-4 text-emerald-400" />
+                          网盘通道管理
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -801,7 +804,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {user && <QuarkDrawer />}
+      {user && showCloudDriveUi && <QuarkDrawer />}
       {user && <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />}
       {user && <SessionsModal open={sessionsOpen} onClose={() => setSessionsOpen(false)} />}
       <PreferencesModal open={prefsOpen} onClose={() => setPrefsOpen(false)} />

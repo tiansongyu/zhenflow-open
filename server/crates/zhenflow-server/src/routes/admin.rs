@@ -539,7 +539,22 @@ async fn admin_audits(
 ) -> AppResult<Json<serde_json::Value>> {
     let _ctx = require_admin(&state, &headers).await?;
     let store = state.store.read().await;
-    Ok(Json(serde_json::json!({ "events": store.audits })))
+    Ok(Json(serde_json::json!({
+        "audit_logs": store.audits,
+        "events": store.audits
+    })))
+}
+
+async fn admin_guests(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<serde_json::Value>> {
+    let _ctx = require_admin(&state, &headers).await?;
+    Ok(Json(serde_json::json!({
+        "online_guests": 0,
+        "dau_guests": 0,
+        "recent_guests": []
+    })))
 }
 
 async fn admin_empty_list(
@@ -547,7 +562,49 @@ async fn admin_empty_list(
     headers: HeaderMap,
 ) -> AppResult<Json<serde_json::Value>> {
     let _ctx = require_admin(&state, &headers).await?;
-    Ok(Json(serde_json::json!({ "accounts": [], "bindings": [], "reports": [] })))
+    Ok(Json(serde_json::json!({
+        "accounts": [],
+        "bindings": [],
+        "reports": [],
+        "total": 0,
+        "shared_default": {
+            "enabled": false,
+            "owner_user_id": null,
+            "owner_username": null,
+            "owner_display_name": null,
+            "active_channels": 0,
+            "has_tv": false,
+            "has_web": false,
+            "is_vip": false,
+            "updated_at": null
+        }
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct AuditDirtyReq {
+    #[serde(default = "default_dry_run")]
+    dry_run: bool,
+}
+
+fn default_dry_run() -> bool {
+    true
+}
+
+async fn admin_audit_dirty_stub(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<AuditDirtyReq>>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _ctx = require_admin(&state, &headers).await?;
+    let dry_run = body.map(|Json(req)| req.dry_run).unwrap_or(true);
+    Ok(Json(serde_json::json!({
+        "dry_run": dry_run,
+        "scanned": 0,
+        "flagged": 0,
+        "disabled": 0,
+        "items": []
+    })))
 }
 
 pub fn routes() -> Router<AppState> {
@@ -558,6 +615,7 @@ pub fn routes() -> Router<AppState> {
         .route("/admin/me", get(admin_me))
         .route("/admin/auth/me", get(admin_me))
         .route("/admin/overview", get(admin_overview))
+        .route("/admin/guests", get(admin_guests))
         .route("/admin/users", get(admin_list_users).post(admin_create_user))
         .route(
             "/admin/users/{id}",
@@ -569,7 +627,9 @@ pub fn routes() -> Router<AppState> {
         .route("/admin/sessions", get(admin_list_sessions))
         .route("/admin/sessions/{id}", delete(admin_revoke_session))
         .route("/admin/audits", get(admin_audits))
+        .route("/admin/audit-logs", get(admin_audits))
         .route("/admin/cloud-accounts", get(admin_empty_list))
         .route("/admin/share-bindings", get(admin_empty_list))
         .route("/admin/source-reports", get(admin_empty_list))
+        .route("/admin/sources/audit-dirty", post(admin_audit_dirty_stub))
 }

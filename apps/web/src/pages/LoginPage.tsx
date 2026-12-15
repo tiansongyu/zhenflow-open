@@ -201,8 +201,8 @@ export function LoginPage() {
             <div className="flex items-center gap-3 rounded-xl border border-white/8 bg-[#141720]/70 p-3 backdrop-blur">
               <Cloud className="h-5 w-5 flex-shrink-0 text-emerald-400" />
               <div>
-                <div className="font-semibold text-slate-100">夸克网盘高清直连</div>
-                <div className="text-xs text-slate-400">扫码连接个人网盘，独享原画流畅观影体验</div>
+                <div className="font-semibold text-slate-100">自托管片源适配</div>
+                <div className="text-xs text-slate-400">可接入本地 NAS、Jellyfin、WebDAV 或自定义 HLS 媒体流</div>
               </div>
             </div>
             <div className="flex items-center gap-3 rounded-xl border border-white/8 bg-[#141720]/70 p-3 backdrop-blur">

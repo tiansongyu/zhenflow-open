@@ -835,3 +835,115 @@ async fn hot_search_and_suggest_endpoints_work() {
     assert_eq!(sug["suggestions"][0]["id"], "demo-tears-of-steel");
     assert_eq!(sug["items"], sug["suggestions"]);
 }
+
+#[tokio::test]
+async fn open_reference_compat_and_admin_endpoints_return_zero_404() {
+    let app = test_app();
+
+    // Shared cloud status & guest presence beacon
+    let shared = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/cloud/shared-status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(shared.status(), StatusCode::OK);
+    let shared_json = read_json(shared).await;
+    assert_eq!(shared_json["enabled"], false);
+
+    let guest_ping = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/guest/activity")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(guest_ping.status(), StatusCode::NO_CONTENT);
+
+    // Source report endpoint
+    let report = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/sources/demo-src-1/report")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"reason":"wrong_match"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.status(), StatusCode::OK);
+    let report_json = read_json(report).await;
+    assert_eq!(report_json["ok"], true);
+
+    // Admin login & open-reference admin compatibility endpoints
+    let login = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/admin/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"username":"admin","password":"admin-password-123"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::OK);
+    let token = read_json(login).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    for path in [
+        "/api/v1/admin/guests",
+        "/api/v1/admin/audit-logs?limit=20",
+        "/api/v1/admin/cloud-accounts",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "expected 200 for {path}");
+        let body = read_json(res).await;
+        if path.starts_with("/api/v1/admin/audit-logs") {
+            assert!(body["audit_logs"].is_array());
+        } else if path == "/api/v1/admin/guests" {
+            assert!(body["recent_guests"].is_array());
+        } else if path == "/api/v1/admin/cloud-accounts" {
+            assert_eq!(body["shared_default"]["enabled"], false);
+        }
+    }
+
+    let audit_dirty = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/admin/sources/audit-dirty")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"dry_run":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audit_dirty.status(), StatusCode::OK);
+}
