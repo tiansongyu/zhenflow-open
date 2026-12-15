@@ -1,5 +1,6 @@
 # ZhenFlow（帧流）
 
+[![CI](https://github.com/tiansongyu/zhenflow-open/actions/workflows/ci.yml/badge.svg)](https://github.com/tiansongyu/zhenflow-open/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024%20%7C%20Axum%200.8-orange.svg)](https://www.rust-lang.org/)
 [![Web & PWA](https://img.shields.io/badge/Web%20%7C%20PWA%20%7C%20%E8%BD%A6%E6%9C%BA-React%2019%20%2B%20Vite%206-61DAFB.svg)](./apps/web)
 [![Android TV](https://img.shields.io/badge/Android%20TV-Compose%20TV%20%7C%20API%2023%2B-3DDC84.svg)](./apps/tv)
@@ -16,12 +17,12 @@
 
 | 平台 | 模块路径 | 技术栈与播放引擎 | 核心排版与交互特性 | 界面预览 |
 | :--- | :--- | :--- | :--- | :---: |
-| **桌面 Web 端** | [`apps/web`](./apps/web) | React 19、TypeScript、Tailwind CSS 4、Vite 6、`hls.js` | OLED 暗色影院书架、多维紧凑筛选坞、电影/剧集/纪录片自适应详情页、自愈播放器、管理后台（`/admin`） | <img src="./docs/imgs/web-home.png" alt="ZhenFlow 桌面 Web 首页" width="180"> |
+| **桌面 Web 端** | [`apps/web`](./apps/web) | React 19、TypeScript、Tailwind CSS 4、Vite 6、`hls.js` | OLED 暗色影院书架（按小时随机轮换）、多维随机片库、`?bundle=true` 极速详情页与海报画廊、默认收起侧边栏的共享播控引擎（`playbackEngine`）、账号搜索历史、路由懒加载 + Brotli/Gzip 预压缩、管理后台（`/admin`） | <img src="./docs/imgs/web-home.png" alt="ZhenFlow 桌面 Web 首页" width="180"> |
 | **移动 PWA 端** | [`apps/web`](./apps/web) | 响应式 Web + PWA Manifest + Service Worker | 安全区底部导航栏、屏蔽合成 `mousemove` 的触屏常驻播放器控件、内置浏览器跳出与桌面安装引导（`/install`） | <img src="./docs/imgs/mobile-pwa.png" alt="ZhenFlow 移动 PWA 首页" width="90"> |
-| **车机影院模式** | [`apps/web/src/pages/car`](./apps/web/src/pages/car) | 旧版 WebView 兼容 CSS + 空间焦点导航引擎 | 高对比横屏导航栏（`/car`）、超大触控热区、旋钮/方向键焦点漫游、兼容低版本车机浏览器（无 `flex gap`） | <img src="./docs/imgs/car-mode.png" alt="ZhenFlow 车机影院模式" width="180"> |
+| **车机影院模式** | [`apps/web/src/pages/car`](./apps/web/src/pages/car) | 共享 `playbackEngine` + 旧版 WebView 兼容 CSS + 空间焦点引擎 | 零登录墙免登录即看、单排高对比顶栏、严格过滤不兼容车机的 MKV/TrueHD/DTS/AC3/DoVi 片源（零黑屏回退）、默认全屏沉浸播放与右侧滑出抽屉、覆盖 `1024×600` 至 `1920×1080` 多分辨率零遮挡 | <img src="./docs/imgs/car-mode.png" alt="ZhenFlow 车机影院模式" width="180"> |
 | **Android TV 端** | [`apps/tv`](./apps/tv) | Kotlin、Jetpack Compose for TV 1.1、Media3 1.9 + Jellyfin FFmpeg | 10-foot 遥控器焦点引擎、6 位码电视扫码登录、A-Z 拼音首字母搜索键盘、EAC3/DTS/TrueHD 音频软解兜底，最低支持 Android 6.0（API 23+） | — *(10-foot Compose TV)* |
 | **Nintendo Switch & 桌面原生端** | [`apps/native`](./apps/native) | C++17、Borealis（Yoga）、`libmpv`、Deko3D（GPL-3.0） | Magic Morph 流体聚焦光环、液态顶栏胶囊与 120 ms 防抖切换、Tegra X1 Deko3D 三缓冲防撕裂补丁、Switch `.nro` 与 Linux 桌面模拟器 | — *(Borealis / libmpv)* |
-| **参考后端框架** | [`server/`](./server) | Rust、Axum 0.8、Argon2id、JWT、原子 JSON 存储 | 零外置数据库开箱即用、`zf_device_id` 同设备会话去重、RFC 8628 电视/Switch 扫码登录、可插拔 `MediaProvider` 媒体源接口 | — *(REST `/api/v1`)* |
+| **参考后端框架** | [`server/`](./server) | Rust、Axum 0.8、Argon2id、JWT、原子 JSON 存储 | 零外置数据库开箱即用、非测试代码 `deny(clippy::unwrap_used)`、`visit_seed` 随机推荐、`?bundle=true` 聚合详情、去重观影历史、账号搜索历史、RFC 8628 电视/Switch 扫码登录、可插拔 `MediaProvider` 接口 | — *(REST `/api/v1`)* |
 
 > [!IMPORTANT]
 > **合规声明与零片源承诺**
@@ -194,13 +195,14 @@ curl -fsS http://127.0.0.1:8080/api/v1/health/ready
 每个模块均自带快速、独立的自动化测试：
 
 ```bash
-# 1. Rust 参考后端集成测试（首页、拼音检索、单设备去重、TV 扫码流、管理后台）
-cargo test --workspace
+# 1. Rust 参考后端集成测试与生产零 unwrap 门禁
+cargo test --locked --workspace
+cargo clippy --locked --workspace --lib --bins -- -D clippy::unwrap_used
 
-# 2. Web / 移动 PWA / 车机属性测试、React Rules of Hooks AST 检查与生产构建
+# 2. Web / 移动 PWA / 车机属性测试、React Rules of Hooks AST 检查、零禁用词与生产构建（含 .br/.gz 预压缩）
 cd apps/web
-node --experimental-strip-types --test tests/*.prop.test.ts
 npm run build
+node --experimental-strip-types --test tests/*.test.ts
 
 # 3. Android TV JVM 单元测试与不变量验证
 cd ../tv

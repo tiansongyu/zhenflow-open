@@ -1,5 +1,6 @@
 # ZhenFlow
 
+[![CI](https://github.com/tiansongyu/zhenflow-open/actions/workflows/ci.yml/badge.svg)](https://github.com/tiansongyu/zhenflow-open/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024%20%7C%20Axum%200.8-orange.svg)](https://www.rust-lang.org/)
 [![Web & PWA](https://img.shields.io/badge/Web%20%7C%20PWA%20%7C%20Car-React%2019%20%2B%20Vite%206-61DAFB.svg)](./apps/web)
 [![Android TV](https://img.shields.io/badge/Android%20TV-Compose%20TV%20%7C%20API%2023%2B-3DDC84.svg)](./apps/tv)
@@ -16,12 +17,12 @@ The table below lists all included clients and modules in this repository:
 
 | Platform | Module Path | Stack & Player Engine | Key Layout & Interaction Highlights | Preview |
 | :--- | :--- | :--- | :--- | :---: |
-| **Desktop Web** | [`apps/web`](./apps/web) | React 19, TypeScript, Tailwind CSS 4, Vite 6, `hls.js` | OLED cinema shelves, multi-dimensional filter dock, adaptive movie/series/documentary detail, self-healing player, Admin Portal (`/admin`) | <img src="./docs/imgs/web-home.png" alt="ZhenFlow Desktop Web Home" width="180"> |
+| **Desktop Web** | [`apps/web`](./apps/web) | React 19, TypeScript, Tailwind CSS 4, Vite 6, `hls.js` | OLED cinema shelves (hourly & visit-seed randomized), randomized catalog, single-roundtrip `?bundle=true` detail with poster gallery, shared headless `playbackEngine` with collapsed-by-default side rail, account search history, route code-splitting + Brotli/Gzip precompression, Admin Portal (`/admin`) | <img src="./docs/imgs/web-home.png" alt="ZhenFlow Desktop Web Home" width="180"> |
 | **Mobile PWA** | [`apps/web`](./apps/web) | Responsive Web + PWA Manifest + Service Worker | Safe-area bottom tab bar, tap-to-toggle touch player controls (filtering synthetic `mousemove`), in-app browser install guide (`/install`) | <img src="./docs/imgs/mobile-pwa.png" alt="ZhenFlow Mobile PWA Home" width="90"> |
-| **In-Car Theater** | [`apps/web/src/pages/car`](./apps/web/src/pages/car) | Legacy-WebView-safe CSS + Spatial Focus Engine | High-contrast landscape rail (`/car`), oversized touch targets, rotary/D-Pad focus navigation, legacy WebView compatibility (no `flex gap`) | <img src="./docs/imgs/car-mode.png" alt="ZhenFlow In-Car Theater Mode" width="180"> |
+| **In-Car Theater** | [`apps/web/src/pages/car`](./apps/web/src/pages/car) | Shared `playbackEngine` + Legacy-WebView CSS + Spatial Focus Engine | Zero forced login wall, sleek single-row top bar, strict zero-MKV / incompatible-codec filter (TrueHD/DTS/AC3/DoVi) with zero black-screen fallback, full-bleed player with collapsed glass drawer, verified zero-occlusion across `1024×600` to `1920×1080` | <img src="./docs/imgs/car-mode.png" alt="ZhenFlow In-Car Theater Mode" width="180"> |
 | **Android TV** | [`apps/tv`](./apps/tv) | Kotlin, Jetpack Compose for TV 1.1, Media3 1.9 + Jellyfin FFmpeg | 10-foot D-Pad focus UI, 6-digit QR device login, A-Z Pinyin search keyboard, EAC3/DTS/TrueHD software audio fallback, Android 6.0+ (API 23+) | — *(10-foot Compose TV)* |
 | **Nintendo Switch & Desktop** | [`apps/native`](./apps/native) | C++17, Borealis (Yoga), `libmpv`, Deko3D (GPL-3.0) | Magic Morph gliding focus cursor, liquid tab pill with 120 ms debounce, Tegra X1 Deko3D triple-buffer patch, Switch `.nro` & Linux desktop simulator | — *(Borealis / libmpv)* |
-| **Reference Backend** | [`server/`](./server) | Rust, Axum 0.8, Argon2id, JWT, Atomic JSON Store | Zero-database quick start, `zf_device_id` single-device session deduplication, RFC 8628 TV/Switch QR auth, pluggable `MediaProvider` trait | — *(REST `/api/v1`)* |
+| **Reference Backend** | [`server/`](./server) | Rust, Axum 0.8, Argon2id, JWT, Atomic JSON Store | Zero-database quick start, non-test `deny(clippy::unwrap_used)`, `visit_seed` randomized discovery, `?bundle=true` detail bundle, deduplicated watch history, account search history, RFC 8628 TV/Switch QR auth, pluggable `MediaProvider` trait | — *(REST `/api/v1`)* |
 
 > [!IMPORTANT]
 > **Legal Scope & Zero Media Content Guarantee**
@@ -194,13 +195,14 @@ An optional production reverse-proxy template with `zstd`/`gzip` compression and
 Every component ships with fast, self-contained automated tests:
 
 ```bash
-# 1. Rust reference backend integration tests (home, Pinyin search, single-device dedup, TV QR flow, admin)
-cargo test --workspace
+# 1. Rust reference backend tests & non-test unwrap guard
+cargo test --locked --workspace
+cargo clippy --locked --workspace --lib --bins -- -D clippy::unwrap_used
 
-# 2. Web / Mobile PWA / Car Mode property & AST Rules-of-Hooks tests + production build
+# 2. Web / Mobile PWA / Car Mode production build (with .br/.gz precompression) + property & AST tests
 cd apps/web
-node --experimental-strip-types --test tests/*.prop.test.ts
 npm run build
+node --experimental-strip-types --test tests/*.test.ts
 
 # 3. Android TV JVM unit & invariant tests
 cd ../tv

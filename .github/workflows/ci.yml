@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust Server Tests & Clippy Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --locked --workspace --lib --bins -- -D clippy::unwrap_used
+      - run: cargo check --locked --workspace --all-targets
+
+  web:
+    name: Web & CarMode Build + Property Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
+      - run: node --experimental-strip-types --test tests/*.test.ts
+
+  native-tests:
+    name: Native C++17 Property & Invariant Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/native
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          g++ -std=c++17 -O2 -Izhenflow_client/include \
+            zhenflow_client/tests/zf_property_tests.cpp \
+            -lpthread -o /tmp/zf_native_tests
+          /tmp/zf_native_tests
+
+  hygiene:
+    name: Open-Source Hygiene Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          if grep -rnE 'tetris\.yoga|zhenflow\.fun|8\.138\.199\.108|89\.117\.20\.124|so\.252035\.xyz|恒创联众' \
+            server/ apps/ docker/ docs/ README*.md \
+            --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=target --exclude-dir=build; then
+            echo "ERROR: Private infrastructure reference found in open-source repository!" >&2
+            exit 1
+          fi
+          echo "OK: Zero private infrastructure references detected."

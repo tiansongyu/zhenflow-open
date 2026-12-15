@@ -2,11 +2,21 @@
 # Replace `:8090` with your own domain (e.g. `cinema.example.com`) for automatic HTTPS.
 
 :8090 {
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        X-Frame-Options "SAMEORIGIN"
+    }
+
+    @sw path /sw.js
+    header @sw Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+
     @assets path /assets/*
     header @assets Cache-Control "public, max-age=31536000, immutable"
 
     @media_svg path /api/v1/media/poster/* /api/v1/media/backdrop/*
     handle @media_svg {
+        header Cache-Control "public, max-age=2592000, immutable"
         reverse_proxy zhenflow:8080
     }
 
