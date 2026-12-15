@@ -50,7 +50,10 @@ jobs:
         working-directory: apps/native
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - name: Install nlohmann-json header
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nlohmann-json3-dev
+      - name: Compile and run C++17 property & invariant suites
+        run: |
           g++ -std=c++17 -O2 -Izhenflow_client/include \
             zhenflow_client/tests/zf_property_tests.cpp \
             -lpthread -o /tmp/zf_native_tests
