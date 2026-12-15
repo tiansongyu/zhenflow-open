@@ -2,7 +2,7 @@
   "id": "/",
   "name": "ZhenFlow 帧流影院",
   "short_name": "ZhenFlow",
-  "description": "私人跨平台高清影院，支持手机、平板、电脑、车机与多端同步观影",
+  "description": "高清私人影院，支持手机、平板、电脑与车机流畅观影",
   "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",
