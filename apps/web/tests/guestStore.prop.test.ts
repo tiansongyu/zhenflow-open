@@ -73,16 +73,16 @@ test('guest watchlist upsert/update/remove preserves added_at and enforces cap',
   assert.ok(state.watchlist[`m-${MAX_GUEST_WATCHLIST + 24}`]);
 });
 
-test('guest watch progress enforces 8s history threshold and 92% completion invariant', () => {
+test('guest watch progress enforces 500ms history threshold and 92% completion invariant', () => {
   let state = createEmptyGuestState();
 
-  // < 8s does NOT pollute history or continue watching
+  // < 500ms (0s failed load) does NOT pollute history or continue watching
   state = recordGuestProgressState(
     state,
     {
       media_id: 'm1',
       playable_item_id: 'i1',
-      position_ms: MIN_GUEST_HISTORY_MS - 1000,
+      position_ms: MIN_GUEST_HISTORY_MS - 100,
       duration_ms: 100_000,
       media_title: '短暂停留测试',
     },
@@ -91,13 +91,13 @@ test('guest watch progress enforces 8s history threshold and 92% completion inva
   assert.equal(getGuestHistoryEntries(state).length, 0);
   assert.equal(getGuestContinueWatching(state).length, 0);
 
-  // >= 8s appears in both history and continue watching
+  // Brief 2s playback (>= 500ms) appears in both history and continue watching
   state = recordGuestProgressState(
     state,
     {
       media_id: 'm1',
       playable_item_id: 'i1',
-      position_ms: 35_000,
+      position_ms: 2_000,
       duration_ms: 100_000,
       media_title: '星际穿越',
     },

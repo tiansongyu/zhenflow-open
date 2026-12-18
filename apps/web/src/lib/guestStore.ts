@@ -12,7 +12,7 @@ export const GUEST_STATE_STORAGE_KEY = 'zf_guest_state_v1';
 export const MAX_GUEST_WATCHLIST = 200;
 export const MAX_GUEST_PROGRESS = 200;
 export const MAX_GUEST_HISTORY = 100;
-export const MIN_GUEST_HISTORY_MS = 8_000;
+export const MIN_GUEST_HISTORY_MS = 500;
 
 export interface GuestWatchlistEntry {
   media_id: string;
