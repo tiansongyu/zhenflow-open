@@ -3,9 +3,10 @@ import { isSafeBrowserVariant, isTouchDevice } from './playbackAccel.ts';
 
 /**
  * Minimum real playback seconds required before writing to watch history / continue watching.
- * Prevents 0s load failures or accidental clicks from polluting history.
+ * Kept short (0.5s, Bilibili-style) so brief 1–2s views are reliably persisted while 0s
+ * load failures or unplayed opens still never pollute history.
  */
-export const WATCH_MIN_SEC = 8;
+export const WATCH_MIN_SEC = 0.5;
 
 /**
  * Seconds of audio/timeline progression with 0 decoded video frames before declaring a
@@ -71,27 +72,22 @@ export interface WatchProgressGateInput {
   durationSec: number;
   sessionWatchedSec: number;
   hasRenderedFrame?: boolean;
+  /** True when the user explicitly scrubbed or jumped to a new timestamp in this session. */
+  userSeeked?: boolean;
 }
 
 /**
  * Determines whether playback has crossed the valid-watch threshold and may persist
  * to watch history / continue watching.
+ * - Rejects 0s / broken loads (position < 0.5s or zero real playback without an explicit seek).
+ * - Persists brief 1–2s plays reliably so closing the page right after starting still saves progress.
  */
 export function shouldPersistWatchProgress(input: WatchProgressGateInput): boolean {
-  const { positionSec, durationSec, sessionWatchedSec } = input;
-  if (!Number.isFinite(positionSec) || positionSec < 1) return false;
-  if (!Number.isFinite(sessionWatchedSec) || sessionWatchedSec <= 0) return false;
-
-  // Standard movies & episodes: require >= 8 seconds of real playback in this session
-  if (sessionWatchedSec >= WATCH_MIN_SEC) return true;
-
-  // Short clips (< 80s): allow persisting once >= 10% (at least 3s) was actually watched
-  if (Number.isFinite(durationSec) && durationSec > 0 && durationSec < 80) {
-    const shortFloor = Math.max(3, durationSec * 0.1);
-    return sessionWatchedSec >= shortFloor;
-  }
-
-  return false;
+  const { positionSec, sessionWatchedSec, userSeeked = false } = input;
+  if (!Number.isFinite(positionSec) || positionSec < WATCH_MIN_SEC) return false;
+  if (userSeeked) return true;
+  if (!Number.isFinite(sessionWatchedSec) || sessionWatchedSec < WATCH_MIN_SEC) return false;
+  return true;
 }
 
 export interface BlackScreenCheckInput {

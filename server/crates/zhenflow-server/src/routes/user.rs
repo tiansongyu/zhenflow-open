@@ -820,7 +820,7 @@ pub fn routes() -> Router<AppState> {
                 .delete(clear_search_history),
         )
         .route("/me/search-history/{id}", delete(delete_search_history_entry))
-        .route("/me/progress/{item_id}", put(update_progress))
+        .route("/me/progress/{item_id}", put(update_progress).post(update_progress))
         .route("/me/cloud/accounts", get(cloud_accounts_stub))
         .route("/me/cloud/quark/refresh", post(cloud_accounts_stub))
 }

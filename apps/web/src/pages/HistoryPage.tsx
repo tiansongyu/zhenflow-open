@@ -60,6 +60,7 @@ export function HistoryPage() {
     queryKey: ['history', user?.id],
     queryFn: () => api.getHistory(50),
     enabled: Boolean(user),
+    staleTime: 0,
   });
 
   const guestItems = useMemo(() => getGuestHistoryEntries(guestState), [guestState]);

@@ -376,16 +376,49 @@ export const api = {
       position_ms: number;
       duration_ms: number;
       source_id?: string;
-      revision: number;
+      revision?: number;
       client_request_id?: string;
     },
-  ) {
-    return request<ProgressResponse>(`/api/v1/me/progress/${encodeURIComponent(itemId)}`, {
+    options?: { keepalive?: boolean },
+  ): Promise<ProgressResponse | undefined> {
+    const url = `/api/v1/me/progress/${encodeURIComponent(itemId)}`;
+    const body = JSON.stringify({
+      ...payload,
+      device_type: 'web',
+    });
+
+    if (options?.keepalive) {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessTokenCache) {
+        headers.Authorization = `Bearer ${accessTokenCache}`;
+      }
+      const sendViaBeacon = () => {
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          try {
+            navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
+          } catch { /* ignore */ }
+        }
+      };
+      try {
+        // Initiate synchronously so the browser preserves the request across tab close / pagehide.
+        void fetch(url, {
+          method: 'PUT',
+          headers,
+          body,
+          credentials: 'include',
+          keepalive: true,
+        }).catch(() => {
+          sendViaBeacon();
+        });
+      } catch {
+        sendViaBeacon();
+      }
+      return undefined;
+    }
+
+    return request<ProgressResponse>(url, {
       method: 'PUT',
-      body: JSON.stringify({
-        ...payload,
-        device_type: 'web',
-      }),
+      body,
     });
   },
 

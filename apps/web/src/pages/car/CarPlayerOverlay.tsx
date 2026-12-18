@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle, ArrowLeft, FastForward, Layers, Loader2, Maximize2, Minimize2,
   Pause, Play, Rewind, SkipBack, SkipForward, X,
@@ -28,6 +29,7 @@ import {
   type MediaStreamAttachment,
 } from '../../lib/playbackEngine';
 import { clampCarSeekTime, formatCarMediaTime, formatCarSourcePill } from '../../lib/carNav';
+import { WATCH_MIN_SEC } from '../../lib/playbackHealth';
 import { pickGuestDefaultSource, recordGuestProgressState, updateGuestState } from '../../lib/guestStore';
 import { useAuth } from '../../contexts/AuthContext';
 import type {
@@ -74,6 +76,7 @@ export function CarPlayerOverlay({
   onToast,
 }: CarPlayerOverlayProps) {
   const { user, sharedQuark } = useAuth();
+  const queryClient = useQueryClient();
   const hasSeedSources =
     (initialQuarkSources?.length ?? 0) + (initialStandardSources?.length ?? 0) > 0;
   const seedConsumedRef = useRef(false);
@@ -109,8 +112,12 @@ export function CarPlayerOverlay({
   const attachmentRef = useRef<MediaStreamAttachment | null>(null);
   const hudTimerRef = useRef<number | null>(null);
   const bufferTimerRef = useRef<number | null>(null);
-  const revisionRef = useRef(1);
+  const heartbeatSeqRef = useRef(1);
   const lastSavedSecRef = useRef<number | null>(null);
+  const hasReportedInitialRef = useRef(false);
+  const lastDispatchedRef = useRef<{ itemId: string; posMs: number; atMs: number } | null>(null);
+  const latestPosSecRef = useRef(0);
+  const latestDurSecRef = useRef(0);
   const failoverStateRef = useRef<FailoverQueueState>(createFailoverState());
   const resumeOverrideSecRef = useRef<number | null>(null);
   const resolveSeqRef = useRef(0);
@@ -183,26 +190,46 @@ export function CarPlayerOverlay({
   }, []);
 
   const reportCurrentProgress = useCallback(
-    (force = false) => {
+    (force = false, opts?: { keepalive?: boolean }) => {
+      if (!currentItem.id) return;
       const video = videoRef.current;
-      if (!video || !currentItem.id) return;
-      const posSec = video.currentTime;
-      const durSec = video.duration;
+      const posSec =
+        video && video.readyState > 0 && Number.isFinite(video.currentTime) && video.currentTime > 0
+          ? video.currentTime
+          : latestPosSecRef.current;
+      const durSec =
+        video && video.readyState > 0 && Number.isFinite(video.duration) && video.duration > 0
+          ? video.duration
+          : latestDurSecRef.current;
       if (
         !shouldReportProgress({
           positionSec: posSec,
           lastReportedSec: lastSavedSecRef.current,
-          minPositionSec: 5,
-          minDeltaSec: 8,
+          minPositionSec: WATCH_MIN_SEC,
+          minDeltaSec: 5,
           force,
         })
       ) {
         return;
       }
 
-      lastSavedSecRef.current = posSec;
       const posMs = Math.floor(posSec * 1000);
-      const durMs = Number.isFinite(durSec) && durSec > 0 ? Math.floor(durSec * 1000) : 0;
+      const durMs = Number.isFinite(durSec) && durSec > 0 ? Math.floor(durSec * 1000) : 1000;
+      const nowMs = Date.now();
+      const prevDispatch = lastDispatchedRef.current;
+      if (
+        opts?.keepalive &&
+        prevDispatch &&
+        prevDispatch.itemId === currentItem.id &&
+        Math.abs(prevDispatch.posMs - posMs) < 250 &&
+        nowMs - prevDispatch.atMs < 1500
+      ) {
+        return;
+      }
+
+      hasReportedInitialRef.current = true;
+      lastSavedSecRef.current = posSec;
+      lastDispatchedRef.current = { itemId: currentItem.id, posMs, atMs: nowMs };
 
       if (!user) {
         if (durMs > 0) {
@@ -229,15 +256,28 @@ export function CarPlayerOverlay({
         return;
       }
 
-      revisionRef.current += 1;
-      void api.reportProgress(currentItem.id, {
-        position_ms: posMs,
-        duration_ms: durMs,
-        source_id: plan?.source_id || selectedSourceId,
-        revision: revisionRef.current,
-      }).catch(() => {});
+      const seq = heartbeatSeqRef.current++;
+      const sessionId = plan?.session_id || currentItem.id;
+      void api
+        .reportProgress(
+          currentItem.id,
+          {
+            position_ms: posMs,
+            duration_ms: durMs,
+            source_id: plan?.source_id || selectedSourceId,
+            client_request_id: `${sessionId}:seq:${seq}`,
+          },
+          opts,
+        )
+        .then(() => {
+          if (!opts?.keepalive) {
+            void queryClient.invalidateQueries({ queryKey: ['history'] });
+            void queryClient.invalidateQueries({ queryKey: ['home'] });
+          }
+        })
+        .catch(() => {});
     },
-    [activeTier, currentItem, detail, plan?.source_id, plan?.source_tier, selectedSourceId, user],
+    [activeTier, currentItem, detail, plan?.session_id, plan?.source_id, plan?.source_tier, queryClient, selectedSourceId, user],
   );
 
   // Load and strictly filter car-playable sources when episode changes
@@ -245,6 +285,11 @@ export function CarPlayerOverlay({
     let cancelled = false;
     failoverStateRef.current = createFailoverState();
     lastSavedSecRef.current = null;
+    hasReportedInitialRef.current = false;
+    lastDispatchedRef.current = null;
+    latestPosSecRef.current = 0;
+    latestDurSecRef.current = 0;
+    heartbeatSeqRef.current = 1;
     setPlan(null);
     setActiveVariant(null);
 
@@ -449,7 +494,7 @@ export function CarPlayerOverlay({
     const rawStartSec =
       resumeOverrideSecRef.current !== null
         ? resumeOverrideSecRef.current
-        : plan.resume_position_ms > 4000
+        : plan.resume_position_ms >= 1000
           ? plan.resume_position_ms / 1000
           : 0;
     resumeOverrideSecRef.current = null;
@@ -472,14 +517,17 @@ export function CarPlayerOverlay({
     const onLoadedMeta = () => {
       const dur = Number.isFinite(video.duration) ? video.duration : 0;
       setDurationSec(dur);
-      const safeResume = clampResumePosition(rawStartSec, dur, { minResumeSec: 2, nearEndThresholdSec: 8 });
+      if (dur > 0) latestDurSecRef.current = dur;
+      const safeResume = clampResumePosition(rawStartSec, dur, { minResumeSec: 1, nearEndThresholdSec: 8 });
       if (safeResume > 0) {
         try { video.currentTime = safeResume; } catch { /* ignore */ }
+        latestPosSecRef.current = safeResume;
       }
       startPlayback();
     };
     const onPlay = () => setIsPlaying(true);
     const onPause = () => { setIsPlaying(false); reportCurrentProgress(true); };
+    const onEnded = () => { setIsPlaying(false); reportCurrentProgress(true); };
     const onPlaying = () => {
       if (bufferTimerRef.current) { window.clearTimeout(bufferTimerRef.current); bufferTimerRef.current = null; }
       setIsPlaying(true);
@@ -495,13 +543,23 @@ export function CarPlayerOverlay({
       }, 1200);
     };
     const onTimeUpdate = () => {
-      if (!scrubbingRef.current && Number.isFinite(video.currentTime)) setCurrentSec(video.currentTime);
-      if (Number.isFinite(video.duration) && video.duration > 0) setDurationSec(video.duration);
+      if (Number.isFinite(video.currentTime)) {
+        latestPosSecRef.current = video.currentTime;
+        if (!scrubbingRef.current) setCurrentSec(video.currentTime);
+      }
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        latestDurSecRef.current = video.duration;
+        setDurationSec(video.duration);
+      }
+      if (!hasReportedInitialRef.current && !video.paused && video.currentTime >= WATCH_MIN_SEC) {
+        reportCurrentProgress(true);
+      }
     };
 
     video.addEventListener('loadedmetadata', onLoadedMeta);
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
+    video.addEventListener('ended', onEnded);
     video.addEventListener('playing', onPlaying);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('timeupdate', onTimeUpdate);
@@ -527,6 +585,7 @@ export function CarPlayerOverlay({
       video.removeEventListener('loadedmetadata', onLoadedMeta);
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('ended', onEnded);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('timeupdate', onTimeUpdate);
@@ -536,7 +595,20 @@ export function CarPlayerOverlay({
 
   useEffect(() => {
     const t = window.setInterval(() => reportCurrentProgress(false), 10_000);
-    return () => { window.clearInterval(t); reportCurrentProgress(true); };
+    const flushExit = () => reportCurrentProgress(true, { keepalive: true });
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushExit();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushExit);
+    window.addEventListener('beforeunload', flushExit);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushExit);
+      window.removeEventListener('beforeunload', flushExit);
+      flushExit();
+    };
   }, [reportCurrentProgress]);
 
   const togglePlayPause = useCallback(() => {
@@ -553,11 +625,13 @@ export function CarPlayerOverlay({
       if (!video) return;
       const next = clampCarSeekTime(video.currentTime, deltaSec, video.duration);
       video.currentTime = next;
+      latestPosSecRef.current = next;
       setCurrentSec(next);
       revealHud();
       onToast(`${deltaSec > 0 ? '快进' : '快退'} ${Math.abs(deltaSec)} 秒`);
+      reportCurrentProgress(true);
     },
-    [onToast, revealHud],
+    [onToast, reportCurrentProgress, revealHud],
   );
 
   const handleStepEpisode = useCallback(

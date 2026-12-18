@@ -46,7 +46,7 @@ interface UseWatchPlatformIntegrationsOptions {
   selectSubtitleTrack: (trackId: string | null) => Promise<void>;
   revealControls: (interactiveHold?: boolean) => void;
   navigateToEpisode: (itemId: string) => void;
-  sendHeartbeat: (force?: boolean) => Promise<void>;
+  sendHeartbeat: (force?: boolean, options?: { keepalive?: boolean }) => Promise<void>;
 }
 
 /**
@@ -89,18 +89,25 @@ export function useWatchPlatformIntegrations({
 }: UseWatchPlatformIntegrationsOptions) {
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
 
-  // Periodic watch progress heartbeat + pagehide/unmount flush
+  // Periodic watch progress heartbeat (10s) + reliable visibilitychange/pagehide/beforeunload/unmount keepalive flush
   useEffect(() => {
     const timer = window.setInterval(() => {
       const v = videoRef.current;
       if (v && !v.paused && !v.ended) void sendHeartbeat(false);
-    }, 20_000);
-    const flush = () => void sendHeartbeat(true);
-    window.addEventListener('pagehide', flush);
+    }, 10_000);
+    const flushExit = () => void sendHeartbeat(true, { keepalive: true });
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushExit();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flushExit);
+    window.addEventListener('beforeunload', flushExit);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('pagehide', flush);
-      flush();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flushExit);
+      window.removeEventListener('beforeunload', flushExit);
+      flushExit();
     };
   }, [sendHeartbeat, videoRef]);
 

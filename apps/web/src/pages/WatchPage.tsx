@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { formatDurationMs, formatEpisodeTag } from '../lib/format';
@@ -43,6 +44,7 @@ import {
   shouldPersistWatchProgress,
   shouldRevealControlsOnPointerMove,
   TOUCH_MOUSE_GUARD_MS,
+  WATCH_MIN_SEC,
   type LoadingStage,
   type PlaybackHealthState,
   type PlayerInputMode,
@@ -80,6 +82,7 @@ export function WatchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const routerLocation = useLocation();
+  const queryClient = useQueryClient();
   const {
     user,
     isGuest,
@@ -165,8 +168,12 @@ export function WatchPage() {
   const playbackStartSecRef = useRef(0);
   const lastProgressTickSecRef = useRef(0);
   const sessionWatchedSecRef = useRef(0);
+  const playingSinceMsRef = useRef<number | null>(null);
+  const hasUserSeekedRef = useRef(false);
+  const hasReportedInitialRef = useRef(false);
+  const lastDispatchedRef = useRef<{ itemId: string; posMs: number; atMs: number } | null>(null);
   const scrubberDraftRef = useRef<number | null>(null);
-  const revisionRef = useRef(1);
+  const heartbeatSeqRef = useRef(1);
   const lastReportedSecRef = useRef<number | null>(null);
   const currentPosMsRef = useRef(0);
   const durationMsRef = useRef(0);
@@ -311,34 +318,82 @@ export function WatchPage() {
     return () => window.clearTimeout(t);
   }, [autoNextCountdown, effectiveNextItemId, navigateToEpisode]);
 
-  const sendHeartbeat = useCallback(async (force = false) => {
+  const flushPlayingElapsed = useCallback(() => {
+    if (playingSinceMsRef.current !== null) {
+      const elapsedSec = Math.max(0, (Date.now() - playingSinceMsRef.current) / 1000);
+      // Cap single-span accumulation in case browser suspended the tab while playing.
+      if (elapsedSec > 0 && elapsedSec < 60) {
+        sessionWatchedSecRef.current = Math.max(sessionWatchedSecRef.current, elapsedSec);
+      }
+      playingSinceMsRef.current = null;
+    }
+  }, []);
+
+  const sendHeartbeat = useCallback(async (force = false, opts?: { keepalive?: boolean }) => {
     if (!itemId) return;
     const p = planRef.current;
     if (!p || p.delivery_mode !== 'direct_stream') return;
-    const posMs = Math.max(0, Math.floor(currentPosMsRef.current));
-    const durMs = Math.max(1000, Math.floor(durationMsRef.current));
+
+    // Sample live video element when attached (readyState > 0); fall back to ref during post-destroy unmount.
+    const v = videoRef.current;
+    const livePosMs =
+      v && v.readyState > 0 && Number.isFinite(v.currentTime) && v.currentTime > 0
+        ? Math.floor(v.currentTime * 1000)
+        : Math.floor(currentPosMsRef.current);
+    const liveDurMs =
+      v && v.readyState > 0 && Number.isFinite(v.duration) && v.duration > 0
+        ? Math.floor(v.duration * 1000)
+        : Math.floor(durationMsRef.current);
+
+    const posMs = Math.max(0, livePosMs);
+    const durMs = Math.max(1000, liveDurMs);
     const posSec = posMs / 1000;
     const durSec = durMs / 1000;
+
+    // Combine timeupdate-accumulated duration with live wall-clock playback duration so
+    // closing the page right after ~1–2s of playback is always counted accurately.
+    const livePlayingSpanSec =
+      playingSinceMsRef.current !== null
+        ? Math.min(60, Math.max(0, (Date.now() - playingSinceMsRef.current) / 1000))
+        : 0;
+    const effectiveWatchedSec = Math.max(sessionWatchedSecRef.current, livePlayingSpanSec);
 
     if (
       !shouldPersistWatchProgress({
         positionSec: posSec,
         durationSec: durSec,
-        sessionWatchedSec: sessionWatchedSecRef.current,
+        sessionWatchedSec: effectiveWatchedSec,
         hasRenderedFrame: (decodedFramesRef.current ?? 1) > 0,
+        userSeeked: hasUserSeekedRef.current,
       })
     ) return;
     if (
       !shouldReportProgress({
         positionSec: posSec,
         lastReportedSec: lastReportedSecRef.current,
-        minPositionSec: 1,
+        minPositionSec: WATCH_MIN_SEC,
         minDeltaSec: 0,
         force,
       })
     ) return;
 
+    // Deduplicate immediate visibilitychange(hidden) + pagehide double-fire at the same position.
+    const nowMs = Date.now();
+    const prevDispatch = lastDispatchedRef.current;
+    if (
+      opts?.keepalive &&
+      prevDispatch &&
+      prevDispatch.itemId === itemId &&
+      Math.abs(prevDispatch.posMs - posMs) < 250 &&
+      nowMs - prevDispatch.atMs < 1500
+    ) {
+      return;
+    }
+
+    hasReportedInitialRef.current = true;
     lastReportedSecRef.current = posSec;
+    lastDispatchedRef.current = { itemId, posMs, atMs: nowMs };
+
     if (!user) {
       if (mediaDetail || mediaId) {
         updateGuestState((prev) =>
@@ -363,18 +418,25 @@ export function WatchPage() {
       }
       return;
     }
-    const rev = revisionRef.current++;
+    const seq = heartbeatSeqRef.current++;
     try {
-      const res = await api.reportProgress(itemId, {
-        position_ms: posMs,
-        duration_ms: durMs,
-        source_id: p.source_id,
-        revision: rev,
-        client_request_id: `${p.session_id}-${rev}`,
-      });
-      if (res.next_item_id) setNextItemId(res.next_item_id);
+      const res = await api.reportProgress(
+        itemId,
+        {
+          position_ms: posMs,
+          duration_ms: durMs,
+          source_id: p.source_id,
+          client_request_id: `${p.session_id}:seq:${seq}`,
+        },
+        opts,
+      );
+      if (res?.next_item_id) setNextItemId(res.next_item_id);
+      if (!opts?.keepalive) {
+        void queryClient.invalidateQueries({ queryKey: ['history'] });
+        void queryClient.invalidateQueries({ queryKey: ['home'] });
+      }
     } catch { /* non-blocking */ }
-  }, [itemId, user, mediaDetail, mediaId, adjacent.current]);
+  }, [itemId, user, mediaDetail, mediaId, adjacent.current, queryClient]);
 
   const resolveStream = useCallback(async (targetSourceId?: string, preserveSec?: number) => {
     if (!itemId) return;
@@ -462,10 +524,14 @@ export function WatchPage() {
     stallSinceMsRef.current = null;
     decodedFramesRef.current = null;
     sessionWatchedSecRef.current = 0;
+    playingSinceMsRef.current = null;
+    hasUserSeekedRef.current = false;
+    hasReportedInitialRef.current = false;
+    lastDispatchedRef.current = null;
     lastProgressTickSecRef.current = 0;
     currentPosMsRef.current = 0;
     lastReportedSecRef.current = null;
-    revisionRef.current = 1;
+    heartbeatSeqRef.current = 1;
     pendingSeekSecRef.current = null;
 
     const prefetched = getPrefetchedEpisode(itemId);
@@ -671,9 +737,11 @@ export function WatchPage() {
     setCurrentTimeSec(next);
     currentPosMsRef.current = next * 1000;
     playbackStartSecRef.current = next;
+    hasUserSeekedRef.current = true;
     stallSinceMsRef.current = null;
     showToast(`${deltaSec > 0 ? '快进' : '快退'} ${Math.abs(deltaSec)} 秒`);
-  }, [durationSec, showToast]);
+    void sendHeartbeat(true);
+  }, [durationSec, sendHeartbeat, showToast]);
 
   const applyPlaybackRate = useCallback((rate: number) => {
     setPlaybackRate(rate);
@@ -915,8 +983,10 @@ export function WatchPage() {
     setCurrentTimeSec(clamped);
     currentPosMsRef.current = clamped * 1000;
     playbackStartSecRef.current = clamped;
+    hasUserSeekedRef.current = true;
     stallSinceMsRef.current = null;
     revealControls(true);
+    void sendHeartbeat(true);
   };
 
   const togglePop = (p: OpenPopover) => { setOpenPopover((cur) => (cur === p ? null : p)); revealControls(true); };
@@ -1051,6 +1121,7 @@ export function WatchPage() {
                       if (shouldAutoHideControls(lastInputModeRef.current) && controlsVisibleRef.current) revealControls(false);
                     }}
                     onPause={() => {
+                      flushPlayingElapsed();
                       setPlaying(false);
                       playingRef.current = false;
                       stallSinceMsRef.current = null;
@@ -1059,6 +1130,7 @@ export function WatchPage() {
                       void sendHeartbeat(true);
                     }}
                     onWaiting={() => {
+                      flushPlayingElapsed();
                       setBuffering(true);
                       setHealthState('buffering');
                       if (stallSinceMsRef.current === null) stallSinceMsRef.current = Date.now();
@@ -1068,6 +1140,7 @@ export function WatchPage() {
                     onCanPlay={() => { setBuffering(false); stallSinceMsRef.current = null; ensurePlayingIfBuffered(); }}
                     onCanPlayThrough={() => { setBuffering(false); stallSinceMsRef.current = null; ensurePlayingIfBuffered(); }}
                     onPlaying={() => {
+                      if (playingSinceMsRef.current === null) playingSinceMsRef.current = Date.now();
                       setBuffering(false);
                       setHealthState('playing');
                       stallSinceMsRef.current = null;
@@ -1081,12 +1154,18 @@ export function WatchPage() {
                     }}
                     onSeeking={() => { if (!isProgrammaticSeekRef.current) isUserSeekingRef.current = true; }}
                     onSeeked={() => {
+                      const wasUserSeek = !isProgrammaticSeekRef.current;
                       isProgrammaticSeekRef.current = false;
                       isUserSeekingRef.current = false;
                       stallSinceMsRef.current = null;
                       if (videoRef.current) {
                         playbackStartSecRef.current = videoRef.current.currentTime;
                         lastProgressTickSecRef.current = videoRef.current.currentTime;
+                        currentPosMsRef.current = videoRef.current.currentTime * 1000;
+                      }
+                      if (wasUserSeek) {
+                        hasUserSeekedRef.current = true;
+                        void sendHeartbeat(true);
                       }
                       ensurePlayingIfBuffered();
                     }}
@@ -1100,6 +1179,19 @@ export function WatchPage() {
                       setCurrentTimeSec(nowSec);
                       currentPosMsRef.current = nowSec * 1000;
                       if (v.buffered.length > 0) setBufferedEndSec(v.buffered.end(v.buffered.length - 1));
+                      // Bilibili-style immediate initial checkpoint as soon as real playback crosses 0.5s
+                      if (
+                        !hasReportedInitialRef.current &&
+                        !v.paused &&
+                        shouldPersistWatchProgress({
+                          positionSec: nowSec,
+                          durationSec: Number.isFinite(v.duration) ? v.duration : durationSec,
+                          sessionWatchedSec: sessionWatchedSecRef.current,
+                          userSeeked: hasUserSeekedRef.current,
+                        })
+                      ) {
+                        void sendHeartbeat(true);
+                      }
                       if (
                         itemId &&
                         shouldAutoSkipIntro({
@@ -1139,6 +1231,7 @@ export function WatchPage() {
                       if (v && v.videoWidth > 0 && v.videoHeight > 0) setVideoDims({ w: v.videoWidth, h: v.videoHeight });
                     }}
                     onEnded={() => {
+                      flushPlayingElapsed();
                       setPlaying(false);
                       playingRef.current = false;
                       clearHideTimer();

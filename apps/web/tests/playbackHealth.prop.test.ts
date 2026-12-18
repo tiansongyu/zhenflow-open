@@ -69,34 +69,43 @@ function makeSource(
   };
 }
 
-test('8-second valid watch history threshold blocks 0s and short accidental opens', () => {
+test('Bilibili-style valid watch threshold records brief 1-2s playback while blocking 0s failed opens', () => {
   // 0s / failed open must NEVER persist
   assert.equal(
     shouldPersistWatchProgress({ positionSec: 0, durationSec: 2700, sessionWatchedSec: 0 }),
     false,
   );
-  // Resumed at 500s but closed immediately after 2s without really watching
+  // Resumed position that never played a frame and wasn't explicitly seeked must NOT persist
+  assert.equal(
+    shouldPersistWatchProgress({ positionSec: 500, durationSec: 2700, sessionWatchedSec: 0 }),
+    false,
+  );
+  // Sub-threshold flicker (< 0.5s) does not pollute history
+  assert.equal(
+    shouldPersistWatchProgress({ positionSec: 0.3, durationSec: 2700, sessionWatchedSec: 0.3 }),
+    false,
+  );
+  // Brief 2-second playback (new or resumed) MUST persist cleanly
+  assert.equal(
+    shouldPersistWatchProgress({ positionSec: 2, durationSec: 2700, sessionWatchedSec: 2 }),
+    true,
+  );
   assert.equal(
     shouldPersistWatchProgress({ positionSec: 502, durationSec: 2700, sessionWatchedSec: 2 }),
-    false,
-  );
-  assert.equal(
-    shouldPersistWatchProgress({ positionSec: 7.9, durationSec: 2700, sessionWatchedSec: WATCH_MIN_SEC - 0.1 }),
-    false,
-  );
-  // Real playback >= 8s persists cleanly
-  assert.equal(
-    shouldPersistWatchProgress({ positionSec: 8, durationSec: 2700, sessionWatchedSec: WATCH_MIN_SEC }),
     true,
   );
-  // Short clip (< 80s): >= 3s and >= 10% persists, < 3s does not
   assert.equal(
-    shouldPersistWatchProgress({ positionSec: 2.5, durationSec: 40, sessionWatchedSec: 2.5 }),
-    false,
+    shouldPersistWatchProgress({ positionSec: WATCH_MIN_SEC, durationSec: 2700, sessionWatchedSec: WATCH_MIN_SEC }),
+    true,
+  );
+  // Explicit user seek persists immediately even before additional playback time accumulates
+  assert.equal(
+    shouldPersistWatchProgress({ positionSec: 120, durationSec: 2700, sessionWatchedSec: 0, userSeeked: true }),
+    true,
   );
   assert.equal(
-    shouldPersistWatchProgress({ positionSec: 4, durationSec: 40, sessionWatchedSec: 4 }),
-    true,
+    shouldPersistWatchProgress({ positionSec: 0.2, durationSec: 2700, sessionWatchedSec: 0, userSeeked: true }),
+    false,
   );
 });
 
